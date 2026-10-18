@@ -29,6 +29,12 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.1
         version: 1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7)
+      agentmail:
+        specifier: 0.5.46
+        version: 0.5.46
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^24.13.3
@@ -205,6 +211,15 @@ packages:
       ai:
         optional: true
       langchain:
+        optional: true
+
+  agentmail@0.5.46:
+    resolution: {integrity: sha512-N5tkOdSfo1mk67dfodCZGc9uAitf5JGn1gc2+klzQJBN73AjYQB2OI/2SepRHZRyANuNTBicYACKpLNjQEhwxw==}
+    engines: {node: '>=18.0.0'}
+    peerDependencies:
+      '@x402/fetch': ^2
+    peerDependenciesMeta:
+      '@x402/fetch':
         optional: true
 
   agentmail@0.5.71:
@@ -818,6 +833,13 @@ snapshots:
     transitivePeerDependencies:
       - '@napi-rs/canvas'
       - '@x402/fetch'
+      - bufferutil
+      - utf-8-validate
+
+  agentmail@0.5.46:
+    dependencies:
+      ws: 8.23.2
+    transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
