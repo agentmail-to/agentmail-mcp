@@ -411,6 +411,21 @@ function extractOrgIdFromClerkToken(token: string | undefined): string | undefin
     }
 }
 
+// The Clerk permission a Restricted member holds: their access is limited to what an admin granted, which this server
+// doesn't apply yet (resolveClerkConsoleJwt refuses them).
+export const RESTRICTED_MEMBER_PERMISSION = 'org:access:restricted'
+
+export class RestrictedMemberError extends Error {
+    constructor() {
+        super(
+            'Your role in this AgentMail organization limits you to specific pods or inboxes, and the AgentMail MCP ' +
+                "server doesn't support restricted members yet. Use the console, an API key an admin creates for " +
+                'your access, or ask an admin to change your role.'
+        )
+        this.name = 'RestrictedMemberError'
+    }
+}
+
 // Clerk user privateMetadata key that stores the org a multi-org user selected
 // via the `select_organization` MCP tool. privateMetadata (not public) because
 // it's an internal routing setting, never exposed to the frontend or the token.
@@ -655,7 +670,7 @@ export async function resolveClerkConsoleJwt(
         )
     }
 
-    let chosenOrg
+    let chosenOrg: OrganizationMemberships[number]['organization']
     if (selectedClerkOrgId) {
         // Path 1: token specified an org. Validate membership before trusting it.
         const matching = memberships.find((m) => m.organization.id === selectedClerkOrgId)
@@ -687,6 +702,12 @@ export async function resolveClerkConsoleJwt(
         }
         chosenOrg = matching.organization
     }
+
+    // A restricted member reaches only the pods and inboxes an admin granted them, and the console signs that access
+    // into each request (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md). This server doesn't apply it yet, so it
+    // refuses them rather than sign an organization-wide token. Membership data is cached, so this costs no Clerk call.
+    const chosenMembership = memberships.find((m) => m.organization.id === chosenOrg.id)
+    if (chosenMembership?.permissions?.includes(RESTRICTED_MEMBER_PERMISSION)) throw new RestrictedMemberError()
 
     const meta = chosenOrg.publicMetadata as Record<string, unknown>
     const region = organizationRegion(meta)
