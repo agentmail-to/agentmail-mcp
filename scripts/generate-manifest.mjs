@@ -11,7 +11,7 @@ process.env.CLERK_SECRET_KEY ||= 'sk_test_contract'
 const { loadProtocolSnapshot } = await import('../packages/server/build/index.js')
 const { tools } = JSON.parse((await loadProtocolSnapshot()).toolsListJson)
 
-const oauthToolNames = new Set(['list_organizations', 'select_organization'])
+const oauthToolNames = new Set(['list_organizations', 'select_organization', 'list_access', 'select_access'])
 // Historical flag, now always empty: credential requirements are the API's to
 // enforce, so no tool is refused client-side by auth kind. The key stays in the
 // manifest for contract continuity.

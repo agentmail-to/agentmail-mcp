@@ -103,7 +103,7 @@ Every OAuth tool call needs Clerk's Backend API (membership lookup, and for mult
 
 - `AGENTMAIL_CLERK_TIMEOUT_MS` (default 5000, floor 500): the caller stops waiting and the tool returns a retryable error. The underlying call stays counted until Clerk answers.
 - `AGENTMAIL_MAX_CLERK_IN_FLIGHT` (default 64): above it, OAuth tool calls fail instantly with a retry message instead of queueing; API-key calls are unaffected.
-- `AGENTMAIL_MEMBERSHIP_CACHE_TTL_MS` (default 300000): a user's organization list is cached per process. Removing someone from an organization takes effect on this server within that TTL, which is far tighter than the 24-hour access token. Empty lists and failures are never cached; the stored `select_organization` choice is never cached.
+- `AGENTMAIL_MEMBERSHIP_CACHE_TTL_MS` (default 300000): a user's organization list is cached per process. Removing someone from an organization takes effect on this server within that TTL, which is far tighter than the 24-hour access token. Empty lists and failures are never cached; the stored `select_organization` and `select_access` choices are never cached. A restricted member's own access arrives with that list, so an admin's change to it takes effect here within the TTL too (the console's within a minute); a directory group's members are read at most once a minute.
 
 `/health` reports `requests.clerk` (in flight, timeouts, shed, cache size). Set `CLERK_JWT_KEY` (the instance's JWT public key, Clerk Dashboard → API keys) in the deployment environment so access-token verification never needs the JWKS fetch; the secret key stays required for the Backend API calls above.
 

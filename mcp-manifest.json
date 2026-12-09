@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:9c9f7b071a2b5fbfb28769efc70c3d665402fa125b51efeef993f6a8882e6e35",
+  "digest": "sha256:1119948e9d18d416a8ad9ac3ef309e93eae05f7a32ba591c2f5139f4b0139459",
   "tools": [
     {
       "name": "list_inboxes",
@@ -8310,6 +8310,127 @@
         "required": [
           "organizationId",
           "organizationName"
+        ],
+        "additionalProperties": false
+      },
+      "oauthOnly": true,
+      "apiKeyOnly": false
+    },
+    {
+      "name": "list_access",
+      "title": "List access",
+      "description": "If an admin restricted you in the selected organization, list the access they gave you: each with its ID, its name, the pod or inbox it reaches, its permissions, and whether your AgentMail operations use it now. They use one at a time; use `select_access` to change it. Members with full access get a message saying so. OAuth sessions only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "title": "List access",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "access": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Access ID; select_access accepts it or the name"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name the admin gave this access"
+                },
+                "scope": {
+                  "type": "string",
+                  "description": "What it reaches: the entire organization, a pod or an inbox"
+                },
+                "permissions": {
+                  "type": "string",
+                  "description": "The permissions it grants"
+                },
+                "selected": {
+                  "type": "boolean",
+                  "description": "Whether this session's AgentMail operations use it"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "scope",
+                "permissions",
+                "selected"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Every access you have in the selected organization"
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "additionalProperties": false
+      },
+      "oauthOnly": true,
+      "apiKeyOnly": false
+    },
+    {
+      "name": "select_access",
+      "title": "Select access",
+      "description": "If an admin restricted you in the selected organization, choose which of the access they gave you your AgentMail operations use. Accepts an access name or ID (see `list_access`). The choice persists for that organization until you change it. OAuth sessions only.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "access": {
+            "type": "string",
+            "description": "Access name or ID (see `list_access`)"
+          }
+        },
+        "required": [
+          "access"
+        ]
+      },
+      "annotations": {
+        "title": "Select access",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "accessId": {
+            "type": "string",
+            "description": "ID of the access now selected"
+          },
+          "accessName": {
+            "type": "string",
+            "description": "Name of the access now selected"
+          },
+          "scope": {
+            "type": "string",
+            "description": "What it reaches"
+          },
+          "permissions": {
+            "type": "string",
+            "description": "The permissions it grants"
+          }
+        },
+        "required": [
+          "accessId",
+          "accessName",
+          "scope",
+          "permissions"
         ],
         "additionalProperties": false
       },

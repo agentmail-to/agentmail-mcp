@@ -51,6 +51,16 @@ import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
 import { ICON_PNG, ICON_SVG } from './icon.js'
+import {
+    accessClaim,
+    chooseEntry,
+    clerkGroupMembers,
+    permissionsLabel,
+    restrictedMemberEntries,
+    scopeLabel,
+    type AccessEntry,
+    type ConsoleAccessClaim,
+} from './member-access.js'
 
 // ============================================================================
 // Config
@@ -278,20 +288,23 @@ export async function signConsoleJwt(
     clientId?: string,
     clientName?: string,
     region: Region = 'us',
-    user?: { id: string; email?: string }
+    user?: { id: string; email?: string },
+    access?: ConsoleAccessClaim
 ): Promise<string> {
     const privateKey = getConsoleJwtKeyObject(region)
     const now = Math.floor(Date.now() / 1000)
     const client = clientId ? { mcp_client_id: clientId, ...(clientName && { mcp_client_name: clientName }) } : {}
     const actor = user?.id ? { user_id: user.id, ...(user.email && { user_email: user.email }) } : {}
 
-    return await new SignJWT({ organizationId, ...client, ...actor })
+    // A restricted member's token carries their access and, like the console's, lasts 15 minutes, so a change an admin
+    // makes reaches it soon. Everyone else's carries none.
+    return await new SignJWT({ organizationId, ...client, ...actor, ...(access && { access }) })
         .setProtectedHeader({ alg: 'ES256' })
         .setIssuer('agentmail-console')
         .setAudience('agentmail-api')
         .setSubject(organizationId)
         .setIssuedAt(now)
-        .setExpirationTime(now + 24 * 60 * 60)
+        .setExpirationTime(now + (access ? 15 * 60 : 24 * 60 * 60))
         .setJti(crypto.randomUUID())
         .sign(privateKey)
 }
@@ -411,19 +424,61 @@ function extractOrgIdFromClerkToken(token: string | undefined): string | undefin
     }
 }
 
-// The Clerk permission a Restricted member holds: their access is limited to what an admin granted, which this server
-// doesn't apply yet (resolveClerkConsoleJwt refuses them).
+// The Clerk permission a Restricted member holds: they reach only the access an admin gave them (member-access.ts).
 export const RESTRICTED_MEMBER_PERMISSION = 'org:access:restricted'
 
-export class RestrictedMemberError extends Error {
+/** A restricted member nobody has given any access in this organization yet. */
+export class NoAccessError extends Error {
     constructor() {
         super(
-            'Your role in this AgentMail organization limits you to specific pods or inboxes, and the AgentMail MCP ' +
-                "server doesn't support restricted members yet. Use the console, an API key an admin creates for " +
-                'your access, or ask an admin to change your role.'
+            'Your role in this AgentMail organization limits you to the access an admin gives you, and you have none yet. ' +
+                'Ask an admin of the organization to give you access.'
         )
-        this.name = 'RestrictedMemberError'
+        this.name = 'NoAccessError'
     }
+}
+
+// Clerk user privateMetadata key that stores, per Clerk organization id, the access a restricted member selected via the
+// `select_access` MCP tool. Read uncached for the same reason as the org choice below.
+const MCP_SELECTED_ACCESS_KEY = 'mcpSelectedAccess'
+
+/** The access id a restricted member chose in an organization, from Clerk privateMetadata. */
+async function getStoredMcpAccessId(clerkUserId: string, clerkOrgId: string): Promise<string | undefined> {
+    const user = await boundedClerkCall('getUser', () => clerkClient.users.getUser(clerkUserId))
+    const stored = (user.privateMetadata as Record<string, unknown>)?.[MCP_SELECTED_ACCESS_KEY]
+    const chosen = stored && typeof stored === 'object' ? (stored as Record<string, unknown>)[clerkOrgId] : undefined
+    return typeof chosen === 'string' && chosen ? chosen : undefined
+}
+
+/** Persist a restricted member's access choice in an organization to Clerk privateMetadata. */
+async function setStoredMcpAccessId(clerkUserId: string, clerkOrgId: string, accessId: string): Promise<void> {
+    await boundedClerkCall('updateUserMetadata', () =>
+        clerkClient.users.updateUserMetadata(clerkUserId, {
+            privateMetadata: { [MCP_SELECTED_ACCESS_KEY]: { [clerkOrgId]: accessId } },
+        })
+    )
+}
+
+// A directory group's members, from Clerk's Backend API through the same bounded call as every other Clerk request.
+const groupMembers = clerkGroupMembers((path) =>
+    boundedClerkCall('directory group members', async () => {
+        const response = await fetch(`https://api.clerk.com${path}`, {
+            headers: { Authorization: `Bearer ${process.env.CLERK_SECRET_KEY}` },
+        })
+        return { status: response.status, body: await response.json().catch(() => undefined) }
+    })
+)
+
+/** A restricted member's entries in an organization and the one their requests use (their choice, else their first). */
+export async function restrictedMemberAccess(
+    clerkUserId: string,
+    membership: OrganizationMemberships[number]
+): Promise<{ entries: AccessEntry[]; chosen: AccessEntry | undefined }> {
+    const [entries, chosenId] = await Promise.all([
+        restrictedMemberEntries(membership, clerkUserId, groupMembers),
+        getStoredMcpAccessId(clerkUserId, membership.organization.id),
+    ])
+    return { entries, chosen: chooseEntry(entries, chosenId) }
 }
 
 // Clerk user privateMetadata key that stores the org a multi-org user selected
@@ -703,11 +758,16 @@ export async function resolveClerkConsoleJwt(
         chosenOrg = matching.organization
     }
 
-    // A restricted member reaches only the pods and inboxes an admin granted them, and the console signs that access
-    // into each request (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md). This server doesn't apply it yet, so it
-    // refuses them rather than sign an organization-wide token. Membership data is cached, so this costs no Clerk call.
+    // A restricted member reaches only the access an admin gave them, one at a time, signed into each request as the
+    // token's access claim, as the console does (member-access.ts). Their own entries and the organization's group
+    // rules come with the cached memberships; only group membership and their choice cost Clerk calls.
     const chosenMembership = memberships.find((m) => m.organization.id === chosenOrg.id)
-    if (chosenMembership?.permissions?.includes(RESTRICTED_MEMBER_PERMISSION)) throw new RestrictedMemberError()
+    let access: ConsoleAccessClaim | undefined
+    if (chosenMembership?.permissions?.includes(RESTRICTED_MEMBER_PERMISSION)) {
+        const { chosen } = await restrictedMemberAccess(clerkUserId, chosenMembership)
+        if (!chosen) throw new NoAccessError()
+        access = accessClaim(chosen)
+    }
 
     const meta = chosenOrg.publicMetadata as Record<string, unknown>
     const region = organizationRegion(meta)
@@ -721,7 +781,7 @@ export async function resolveClerkConsoleJwt(
 
     const user = { id: clerkUserId, email: userEmailFromMemberships(memberships, clerkUserId) }
     return {
-        jwt: await signConsoleJwt(internalOrgId, clientId, await clientName, region, user),
+        jwt: await signConsoleJwt(internalOrgId, clientId, await clientName, region, user, access),
         region,
         clerkOrgId: chosenOrg.id,
         organizationId: internalOrgId,
@@ -1605,6 +1665,157 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error)
                     console.error('[mcp] tool select_organization failed:', error)
+                    return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true }
+                }
+            }
+        )
+
+        // Access selection (Clerk OAuth only). A restricted member reaches only the access an admin gave them, one at a
+        // time (resolveClerkConsoleJwt): these list it and choose which one their AgentMail operations use, per
+        // organization, persisted in Clerk privateMetadata like the organization choice.
+        const NOT_RESTRICTED_MSG =
+            'You have full access in this organization: access selection applies only to members an admin restricted.'
+
+        // The organization this session's operations target, as resolveClerkConsoleJwt chooses it, and the user's
+        // membership in it; undefined while a multi-org user hasn't chosen one.
+        const effectiveMembership = async (clerkUserId: string, pinnedOrgId?: string) => {
+            const memberships = await listUserOrgMemberships(clerkUserId)
+            const orgId =
+                pinnedOrgId ??
+                (memberships.length === 1 ? memberships[0]!.organization.id : await getStoredMcpOrgId(clerkUserId))
+            return memberships.find((m) => m.organization.id === orgId)
+        }
+
+        const accessSummary = (entry: AccessEntry, chosen: AccessEntry | undefined) => ({
+            id: entry.id,
+            name: entry.name,
+            scope: scopeLabel(entry.scope),
+            permissions: permissionsLabel(entry.permissions),
+            selected: entry.id === chosen?.id,
+        })
+
+        server.registerTool(
+            'list_access',
+            {
+                title: 'List access',
+                description:
+                    'If an admin restricted you in the selected organization, list the access they gave you: each ' +
+                    'with its ID, its name, the pod or inbox it reaches, its permissions, and whether your AgentMail ' +
+                    'operations use it now. They use one at a time; use `select_access` to change it. Members with ' +
+                    'full access get a message saying so. OAuth sessions only.',
+                outputSchema: {
+                    access: z
+                        .array(
+                            z.object({
+                                id: z.string().describe('Access ID; select_access accepts it or the name'),
+                                name: z.string().describe('Name the admin gave this access'),
+                                scope: z.string().describe('What it reaches: the entire organization, a pod or an inbox'),
+                                permissions: z.string().describe('The permissions it grants'),
+                                selected: z.boolean().describe("Whether this session's AgentMail operations use it"),
+                            })
+                        )
+                        .describe('Every access you have in the selected organization'),
+                },
+                annotations: {
+                    title: 'List access',
+                    readOnlyHint: true,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false,
+                },
+            },
+            async () => {
+                if (auth.kind !== 'clerk') return { content: [{ type: 'text' as const, text: NON_CLERK_MSG }], isError: true }
+                try {
+                    const membership = await effectiveMembership(auth.clerkUserId, auth.clerkOrgId)
+                    if (!membership)
+                        return {
+                            content: [{ type: 'text' as const, text: 'Select an organization first (see `list_organizations`).' }],
+                            isError: true,
+                        }
+                    if (!membership.permissions?.includes(RESTRICTED_MEMBER_PERMISSION))
+                        return { content: [{ type: 'text' as const, text: NOT_RESTRICTED_MSG }], isError: true }
+                    const { entries, chosen } = await restrictedMemberAccess(auth.clerkUserId, membership)
+                    const structuredContent = { access: entries.map((entry) => accessSummary(entry, chosen)) }
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
+                        structuredContent,
+                    }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    console.error('[mcp] tool list_access failed:', error)
+                    return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true }
+                }
+            }
+        )
+
+        server.registerTool(
+            'select_access',
+            {
+                title: 'Select access',
+                description:
+                    'If an admin restricted you in the selected organization, choose which of the access they gave ' +
+                    'you your AgentMail operations use. Accepts an access name or ID (see `list_access`). The choice ' +
+                    'persists for that organization until you change it. OAuth sessions only.',
+                inputSchema: {
+                    access: z.string().describe('Access name or ID (see `list_access`)'),
+                },
+                outputSchema: {
+                    accessId: z.string().describe('ID of the access now selected'),
+                    accessName: z.string().describe('Name of the access now selected'),
+                    scope: z.string().describe('What it reaches'),
+                    permissions: z.string().describe('The permissions it grants'),
+                },
+                annotations: {
+                    title: 'Select access',
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false,
+                },
+            },
+            async ({ access }) => {
+                if (auth.kind !== 'clerk') return { content: [{ type: 'text' as const, text: NON_CLERK_MSG }], isError: true }
+                try {
+                    const membership = await effectiveMembership(auth.clerkUserId, auth.clerkOrgId)
+                    if (!membership)
+                        return {
+                            content: [{ type: 'text' as const, text: 'Select an organization first (see `list_organizations`).' }],
+                            isError: true,
+                        }
+                    if (!membership.permissions?.includes(RESTRICTED_MEMBER_PERMISSION))
+                        return { content: [{ type: 'text' as const, text: NOT_RESTRICTED_MSG }], isError: true }
+                    const { entries } = await restrictedMemberAccess(auth.clerkUserId, membership)
+                    const query = access.trim().toLowerCase()
+                    const match = entries.find((entry) => entry.id.toLowerCase() === query || entry.name.toLowerCase() === query)
+                    if (!match) {
+                        const list = entries.map((entry) => `  - ${entry.name} (${entry.id})`).join('\n')
+                        return {
+                            content: [
+                                {
+                                    type: 'text' as const,
+                                    text: entries.length
+                                        ? `No access matching "${access}". You have:\n${list}`
+                                        : 'No admin has given you access in this organization yet.',
+                                },
+                            ],
+                            isError: true,
+                        }
+                    }
+                    await setStoredMcpAccessId(auth.clerkUserId, membership.organization.id, match.id)
+                    const structuredContent = {
+                        accessId: match.id,
+                        accessName: match.name,
+                        scope: scopeLabel(match.scope),
+                        permissions: permissionsLabel(match.permissions),
+                    }
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
+                        structuredContent,
+                    }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    console.error('[mcp] tool select_access failed:', error)
                     return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true }
                 }
             }
