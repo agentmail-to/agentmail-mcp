@@ -51,6 +51,7 @@ import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
 import { ICON_PNG, ICON_SVG } from './icon.js'
+import { clerkGroupMembers, connectionProfile, memberProfiles, oauthClientProfileId, type ConsoleAccessClaim } from './member-access.js'
 
 // ============================================================================
 // Config
@@ -272,26 +273,30 @@ function getConsoleJwtKeyObject(region: Region) {
  *                        path only: the API's audit log records them as the actor,
  *                        from `user_id` (their Clerk user id) and `user_email`. An
  *                        email only beside its user id.
+ * @param access          The access profile the connection uses (member-access.ts),
+ *                        as the API's `access` claim; none for Full access.
  */
 export async function signConsoleJwt(
     organizationId: string,
     clientId?: string,
     clientName?: string,
     region: Region = 'us',
-    user?: { id: string; email?: string }
+    user?: { id: string; email?: string },
+    access?: ConsoleAccessClaim
 ): Promise<string> {
     const privateKey = getConsoleJwtKeyObject(region)
     const now = Math.floor(Date.now() / 1000)
     const client = clientId ? { mcp_client_id: clientId, ...(clientName && { mcp_client_name: clientName }) } : {}
     const actor = user?.id ? { user_id: user.id, ...(user.email && { user_email: user.email }) } : {}
 
-    return await new SignJWT({ organizationId, ...client, ...actor })
+    return await new SignJWT({ organizationId, ...client, ...actor, ...(access && { access }) })
         .setProtectedHeader({ alg: 'ES256' })
         .setIssuer('agentmail-console')
         .setAudience('agentmail-api')
         .setSubject(organizationId)
         .setIssuedAt(now)
-        .setExpirationTime(now + 24 * 60 * 60)
+        // With an access profile it lasts 15 minutes, as the console's does, so an admin's change to it applies soon.
+        .setExpirationTime(now + (access ? 15 * 60 : 24 * 60 * 60))
         .setJti(crypto.randomUUID())
         .sign(privateKey)
 }
@@ -396,34 +401,77 @@ export async function getInternalOrganizationId(
  * wrong org.
  */
 function extractOrgIdFromClerkToken(token: string | undefined): string | undefined {
+    const orgId = clerkTokenPayload(token)?.org_id
+    return typeof orgId === 'string' ? orgId : undefined
+}
+
+/**
+ * When Clerk issued an OAuth access token, in milliseconds, from its `iat` claim. The console's consent page stores the
+ * connection's access profile before Clerk issues its tokens, so membership data read after this has that choice.
+ */
+function extractIssuedAtFromClerkToken(token: string | undefined): number | undefined {
+    const issuedAt = clerkTokenPayload(token)?.iat
+    return typeof issuedAt === 'number' ? issuedAt * 1000 : undefined
+}
+
+function clerkTokenPayload(token: string | undefined): Record<string, unknown> | undefined {
     if (!token) return undefined
     try {
         const parts = token.split('.')
         if (parts.length < 2) return undefined
-        const payload = JSON.parse(Buffer.from(parts[1]!, 'base64').toString()) as Record<
-            string,
-            unknown
-        >
-        const orgId = payload.org_id
-        return typeof orgId === 'string' ? orgId : undefined
+        return JSON.parse(Buffer.from(parts[1]!, 'base64').toString()) as Record<string, unknown>
     } catch {
         return undefined
     }
 }
 
-// The Clerk permission a Restricted member holds: their access is limited to what an admin granted, which this server
-// doesn't apply yet (resolveClerkConsoleJwt refuses them).
+// The Clerk permission a Restricted member holds: they reach only the access profiles an admin gave them.
 export const RESTRICTED_MEMBER_PERMISSION = 'org:access:restricted'
 
-export class RestrictedMemberError extends Error {
-    constructor() {
+/**
+ * The connection has no access profile it can use: the one it was allowed with on the consent screen is gone or no
+ * longer fits, or a Restricted member was never given one. Never replaced with a wider one.
+ */
+export class NoAccessProfileError extends Error {
+    constructor(reason: 'unavailable' | 'none') {
         super(
-            'Your role in this AgentMail organization limits you to specific pods or inboxes, and the AgentMail MCP ' +
-                "server doesn't support restricted members yet. Use the console, an API key an admin creates for " +
-                'your access, or ask an admin to change your role.'
+            reason === 'unavailable'
+                ? 'The AgentMail access profile this connection was allowed to use has been removed or changed so it no ' +
+                      'longer applies. Reconnect the AgentMail MCP server to choose another.'
+                : 'Your role in this AgentMail organization limits you to the access profiles an admin gives you, and ' +
+                      'you have none yet. Ask an admin of the organization to give you one, then reconnect.'
         )
-        this.name = 'RestrictedMemberError'
+        this.name = 'NoAccessProfileError'
     }
+}
+
+// A directory group's members, from Clerk's Backend API through the same bounded call as every other Clerk request.
+const groupMembers = clerkGroupMembers((path) =>
+    boundedClerkCall('directory group members', async () => {
+        const response = await fetch(`https://api.clerk.com${path}`, {
+            headers: { Authorization: `Bearer ${process.env.CLERK_SECRET_KEY}` },
+        })
+        return { status: response.status, body: await response.json().catch(() => undefined) }
+    })
+)
+
+/**
+ * The access claim a connection signs in an organization: the profile it was allowed with on the console's consent
+ * screen, else the member's default (Full access, no claim, or a Restricted member's first assigned profile). Read from
+ * the membership data the caller already has, so only a Restricted member's directory groups cost Clerk calls.
+ */
+export async function connectionAccess(
+    clerkUserId: string,
+    membership: OrganizationMemberships[number],
+    clientId: string | undefined
+): Promise<ConsoleAccessClaim | undefined> {
+    const restricted = membership.permissions?.includes(RESTRICTED_MEMBER_PERMISSION) ?? false
+    const allowedId = oauthClientProfileId(membership.privateMetadata, clientId)
+    // An Admin or Member who allowed Full access, as most do, needs nothing more.
+    if (!restricted && allowedId === undefined) return undefined
+    const profile = connectionProfile(await memberProfiles(membership, clerkUserId, restricted, groupMembers), allowedId)
+    if (!profile) throw new NoAccessProfileError(allowedId === undefined ? 'none' : 'unavailable')
+    return profile.claim
 }
 
 // Clerk user privateMetadata key that stores the org a multi-org user selected
@@ -566,7 +614,7 @@ type OrganizationMemberships = OrganizationMembershipPage['data']
 type MembershipLookupDependencies = {
     listMemberships: (params: { userId: string; limit: number }) => Promise<Pick<OrganizationMembershipPage, 'data'>>
     now: () => number
-    cache: Map<string, { value: OrganizationMemberships; expiresAt: number }>
+    cache: Map<string, { value: OrganizationMemberships; expiresAt: number; fetchedAt: number }>
     ttlMs: number
 }
 
@@ -580,15 +628,21 @@ const defaultMembershipLookup: MembershipLookupDependencies = {
     ttlMs: MEMBERSHIP_CACHE_TTL_MS,
 }
 
-/** Every organization membership of a Clerk user, cached for the TTL. */
+/**
+ * Every organization membership of a Clerk user, cached for the TTL. `freshSince` (milliseconds) refuses a cached copy
+ * read before then: a token issued after it may carry a choice made on the consent screen that the copy lacks.
+ */
 export async function listUserOrgMemberships(
     clerkUserId: string,
-    deps: Partial<MembershipLookupDependencies> = {}
+    deps: Partial<MembershipLookupDependencies> = {},
+    freshSince?: number
 ): Promise<OrganizationMemberships> {
     const { listMemberships, now, cache, ttlMs } = { ...defaultMembershipLookup, ...deps }
     const cached = cache.get(clerkUserId)
-    if (cached && cached.expiresAt > now()) return cached.value
+    if (cached && cached.expiresAt > now() && (freshSince === undefined || cached.fetchedAt >= freshSince)) return cached.value
 
+    // When the read started: anything written before then is in it.
+    const fetchedAt = now()
     const page = await listMemberships({ userId: clerkUserId, limit: ORG_MEMBERSHIP_PAGE_SIZE })
     const memberships = page.data ?? []
     // An empty list is the "no organization yet" state, which the Clerk
@@ -596,7 +650,7 @@ export async function listUserOrgMemberships(
     // into a five-minute outage for that user.
     if (memberships.length > 0 && ttlMs > 0) {
         if (cache.size >= CLERK_CACHE_MAX_ENTRIES) cache.clear()
-        cache.set(clerkUserId, { value: memberships, expiresAt: now() + ttlMs })
+        cache.set(clerkUserId, { value: memberships, expiresAt: now() + ttlMs, fetchedAt })
     }
     return memberships
 }
@@ -652,17 +706,21 @@ const internalOrgIdCache = new Map<string, string>()
  * org_id, so the consent-screen picker is an improvement, not a dependency.
  *
  * The JWT is signed for the chosen org's region and authenticates only there,
- * so the region comes back with it for the caller to send its calls to.
+ * so the region comes back with it for the caller to send its calls to. It
+ * carries the access profile the connection uses there (connectionAccess),
+ * read from memberships no older than the OAuth token (`tokenIssuedAt`, in
+ * milliseconds), so a choice made on the consent screen applies at once.
  * Exported for tests.
  */
 export async function resolveClerkConsoleJwt(
     clerkUserId: string,
     selectedClerkOrgId?: string,
-    clientId?: string
+    clientId?: string,
+    tokenIssuedAt?: number
 ): Promise<{ jwt: string; region: Region; clerkOrgId: string; organizationId: string }> {
     // Started first so it overlaps the membership and organization lookups.
     const clientName = clientId ? oauthClientName(clientId) : undefined
-    const memberships = await listUserOrgMemberships(clerkUserId)
+    const memberships = await listUserOrgMemberships(clerkUserId, {}, tokenIssuedAt)
     if (memberships.length === 0) {
         throw new Error(
             'Your account has no AgentMail Organization yet. Sign in once at ' +
@@ -703,11 +761,9 @@ export async function resolveClerkConsoleJwt(
         chosenOrg = matching.organization
     }
 
-    // A restricted member reaches only the pods and inboxes an admin granted them, and the console signs that access
-    // into each request (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md). This server doesn't apply it yet, so it
-    // refuses them rather than sign an organization-wide token. Membership data is cached, so this costs no Clerk call.
-    const chosenMembership = memberships.find((m) => m.organization.id === chosenOrg.id)
-    if (chosenMembership?.permissions?.includes(RESTRICTED_MEMBER_PERMISSION)) throw new RestrictedMemberError()
+    // The access profile this connection uses in the organization (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md).
+    const chosenMembership = memberships.find((m) => m.organization.id === chosenOrg.id)!
+    const access = await connectionAccess(clerkUserId, chosenMembership, clientId)
 
     const meta = chosenOrg.publicMetadata as Record<string, unknown>
     const region = organizationRegion(meta)
@@ -721,7 +777,7 @@ export async function resolveClerkConsoleJwt(
 
     const user = { id: clerkUserId, email: userEmailFromMemberships(memberships, clerkUserId) }
     return {
-        jwt: await signConsoleJwt(internalOrgId, clientId, await clientName, region, user),
+        jwt: await signConsoleJwt(internalOrgId, clientId, await clientName, region, user, access),
         region,
         clerkOrgId: chosenOrg.id,
         organizationId: internalOrgId,
@@ -841,7 +897,7 @@ async function buildClientFromClerkUser(
     auth: Extract<AuthSource, { kind: 'clerk' }>,
     signal?: AbortSignal
 ): Promise<AgentMailClient> {
-    const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId)
+    const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt)
     return buildClient(jwt, region, signal, auth.userAgent)
 }
 
@@ -920,6 +976,7 @@ type AuthSource =
           clerkUserId: string
           clerkOrgId?: string
           clerkClientId?: string
+          clerkTokenIssuedAt?: number
           userAgent?: string
           getStarted?: boolean
           emailScope?: boolean
@@ -1222,7 +1279,7 @@ const CALLBACK_ENDPOINT_ERROR = -32015
 async function eventsCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string }> {
     if (auth.kind === 'apiKey') return { bearer: auth.apiKey, region: apiKeyRegion(auth.apiKey) }
     if (auth.kind === 'clerk') {
-        const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId)
+        const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt)
         return { bearer: jwt, region, principal: `clerk_user:${auth.clerkUserId}` }
     }
     throw new ProtocolError(-32600, 'Not authenticated. Sign in via OAuth or provide an AgentMail API key.')
@@ -1413,7 +1470,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     const { jwt, region, ...organization } = await resolveClerkConsoleJwt(
                         auth.clerkUserId,
                         auth.clerkOrgId,
-                        auth.clerkClientId
+                        auth.clerkClientId,
+                        auth.clerkTokenIssuedAt
                     )
                     captureToolUse(auth, organization, tool.name)
                     client = buildClient(jwt, region, signal, auth.userAgent)
@@ -1972,6 +2030,7 @@ export const authRouter: express.RequestHandler = async (req, res, next) => {
                 clerkUserId: authInfo.extra.userId,
                 clerkOrgId: extractOrgIdFromClerkToken(token),
                 clerkClientId: authInfo.clientId,
+                clerkTokenIssuedAt: extractIssuedAtFromClerkToken(token),
                 userAgent,
                 getStarted: inGetStartedTest(authInfo.extra.userId),
                 emailScope: authInfo.scopes.includes('email'),

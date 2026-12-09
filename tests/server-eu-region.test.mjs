@@ -39,7 +39,7 @@ process.env.CONSOLE_EU_JWT_PRIVATE_KEY = euKey.privateKey.export({ type: 'pkcs8'
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = `http://127.0.0.1:${us.server.address().port}`
 process.env.AGENTMAIL_EU_API_URL = `http://127.0.0.1:${eu.server.address().port}/`
-const { app, apiEndpointFor, apiKeyRegion, listUserOrgMemberships, resolveClerkConsoleJwt, RestrictedMemberError } = await import(
+const { app, apiEndpointFor, apiKeyRegion, listUserOrgMemberships, resolveClerkConsoleJwt } = await import(
     '../packages/server/build/index.js'
 )
 
@@ -180,19 +180,4 @@ test('without the EU console key, an EU organization fails naming the missing ke
     } finally {
         process.env.CONSOLE_EU_JWT_PRIVATE_KEY = saved
     }
-})
-
-test('a restricted member is refused rather than given an organization-wide token', async () => {
-    const organization = { id: 'org_restricted', name: 'Restricted', publicMetadata: { internalOrgId: 'restricted_org' } }
-    await listUserOrgMemberships('user_restricted', {
-        listMemberships: async () => ({ data: [{ organization, permissions: ['org:access:restricted'] }] }),
-    })
-    await assert.rejects(resolveClerkConsoleJwt('user_restricted', 'org_restricted'), RestrictedMemberError)
-
-    // A member without the permission still gets a token.
-    await listUserOrgMemberships('user_unrestricted', {
-        listMemberships: async () => ({ data: [{ organization, permissions: ['org:sys_memberships:read'] }] }),
-    })
-    const { jwt } = await resolveClerkConsoleJwt('user_unrestricted', 'org_restricted')
-    assert.ok(jwt)
 })
