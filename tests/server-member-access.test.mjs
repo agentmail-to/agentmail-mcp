@@ -131,8 +131,14 @@ test('entries and rules that do not parse are left out, as the console leaves th
             nullGrant: { name: 'Null', scope: {}, permissions: null },
         },
     })
-    assert.deepEqual(entries.map((entry) => entry.id), ['ok'])
+    assert.deepEqual(
+        entries.map((entry) => entry.id),
+        ['ok']
+    )
     const rules = organizationRules({ access_rules: { ok: { directory_id: 'd', group_id: 'g', ...billing }, noGroup: { directory_id: 'd', ...billing } } })
-    assert.deepEqual(rules.map((rule) => rule.id), ['ok'])
+    assert.deepEqual(
+        rules.map((rule) => rule.id),
+        ['ok']
+    )
     assert.deepEqual(accessClaim({ id: 'x', ...billing }), { inbox_id: 'billing@acme.com', permissions: null })
 })

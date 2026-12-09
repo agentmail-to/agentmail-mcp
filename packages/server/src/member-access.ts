@@ -117,8 +117,7 @@ export const clerkGroupMembers =
                 (cursor ? `&starting_after=${encodeURIComponent(cursor)}` : '')
             const { status, body } = await fetchJson(path)
             if (status === 404) break
-            if (status !== 200 || !isRecord(body) || !Array.isArray(body.data))
-                throw new Error(`Clerk directory group members failed: ${status}`)
+            if (status !== 200 || !isRecord(body) || !Array.isArray(body.data)) throw new Error(`Clerk directory group members failed: ${status}`)
             for (const member of body.data) if (isRecord(member) && typeof member.user_id === 'string') userIds.add(member.user_id)
             cursor = body.data.length > 0 && isRecord(body.cursor) && typeof body.cursor.starting_after === 'string' ? body.cursor.starting_after : undefined
         } while (cursor)
@@ -141,7 +140,9 @@ export async function restrictedMemberEntries(
     const memberOf = new Set(
         (
             await Promise.all(
-                groups.map(async (rule) => ((await groupMembers(rule.directory_id, rule.group_id)).has(clerkUserId) ? [`${rule.directory_id}/${rule.group_id}`] : []))
+                groups.map(async (rule) =>
+                    (await groupMembers(rule.directory_id, rule.group_id)).has(clerkUserId) ? [`${rule.directory_id}/${rule.group_id}`] : []
+                )
             )
         ).flat()
     )
