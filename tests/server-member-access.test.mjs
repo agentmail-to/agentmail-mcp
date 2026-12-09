@@ -2,44 +2,25 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { generateKeyPairSync } from 'node:crypto'
 
-// A restricted member (Clerk permission org:access:restricted) reaches only the access an admin gave them: their own
-// entries, on their membership, and those of any directory group they are in, on the organization. Each tool call signs
-// one of them, their choice or else their first, into the console JWT as its `access` claim, as the console does.
-// Clerk's Backend API is a stand-in behind a fetch stub, installed before the server loads because the Clerk SDK binds
-// fetch when it is imported.
+// Access profiles (member-access.ts): each tool call signs the profile its connection was allowed with on the console's
+// consent screen (oauth_client_profiles on the membership, by OAuth client ID) into the console JWT as its `access`
+// claim, as the console does. Without a choice: no claim for Admins and Members, a Restricted member's first assigned
+// profile. A choice that can no longer be used is refused, never widened. Clerk's Backend API is a stand-in behind a
+// fetch stub, installed before the server loads because the Clerk SDK binds fetch when it is imported.
 
 const POD = '8b0c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d'
-const chosenAccess = new Map() // Clerk user id → { [Clerk org id]: access id }, as select_access stores it
+const CLIENT = 'cl_claude'
 const groupMembers = new Map() // "<directory>/<group>" → Clerk user ids
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
 globalThis.fetch = async (input) => {
     const url = new URL(String(input))
-    if (url.origin === 'https://api.clerk.com') {
-        const userId = /^\/v1\/users\/([^/]+)$/.exec(url.pathname)?.[1]
-        if (userId)
-            return json({
-                object: 'user',
-                id: userId,
-                private_metadata: { mcpSelectedAccess: chosenAccess.get(userId) ?? {} },
-                public_metadata: {},
-                unsafe_metadata: {},
-                email_addresses: [],
-                phone_numbers: [],
-                web3_wallets: [],
-                external_accounts: [],
-                saml_accounts: [],
-                enterprise_accounts: [],
-                created_at: 0,
-                updated_at: 0,
-            })
-        const group = /^\/v1\/directories\/([^/]+)\/groups\/([^/]+)\/members$/.exec(url.pathname)
-        if (group) {
-            const members = groupMembers.get(`${group[1]}/${group[2]}`)
-            if (!members) return json({ errors: [{ code: 'resource_not_found' }] }, 404)
-            return json({ data: members.map((user_id) => ({ id: `scim_${user_id}`, user_id })), cursor: { starting_after: null } })
-        }
+    const group = url.origin === 'https://api.clerk.com' && /^\/v1\/directories\/([^/]+)\/groups\/([^/]+)\/members$/.exec(url.pathname)
+    if (group) {
+        const members = groupMembers.get(`${group[1]}/${group[2]}`)
+        if (!members) return json({ errors: [{ code: 'resource_not_found' }] }, 404)
+        return json({ data: members.map((user_id) => ({ id: `scim_${user_id}`, user_id })), cursor: { starting_after: null } })
     }
     throw new Error(`unexpected request ${url}`)
 }
@@ -50,97 +31,147 @@ process.env.CONSOLE_JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format:
 process.env.CLERK_SECRET_KEY = 'sk_test_member_access'
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://api.example.test'
-const { listUserOrgMemberships, resolveClerkConsoleJwt, NoAccessError } = await import('../packages/server/build/index.js')
-const { memberEntries, organizationRules, accessClaim } = await import('../packages/server/build/member-access.js')
+const { listUserOrgMemberships, resolveClerkConsoleJwt, NoAccessProfileError } = await import('../packages/server/build/index.js')
+const { narrowedClaim, connectionProfile, memberProfiles } = await import('../packages/server/build/member-access.js')
 
 const claims = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString())
 
-const euSupport = { name: 'EU support', scope: { pod_id: POD }, permissions: { message_read: true, message_send: false } }
+const support = { name: 'Support', scope: { pod_id: POD }, permissions: { message_read: true, message_send: true, inbox_read: false } }
 const billing = { name: 'Billing inbox', scope: { inbox_id: 'billing@acme.com' }, permissions: 'all' }
+const readOnly = (parent) => ({ name: 'Read only', scope: {}, permissions: { message_read: true, inbox_read: true }, parent })
 
-// Primes the membership cache with one membership of this user in org_acme.
-const memberOf = async (userId, { permissions = ['org:access:restricted'], access = {}, rules = {} } = {}) => {
-    await listUserOrgMemberships(userId, {
-        listMemberships: async () => ({
-            data: [
-                {
-                    permissions,
-                    privateMetadata: { access },
-                    organization: {
-                        id: 'org_acme',
-                        name: 'Acme',
-                        publicMetadata: { internalOrgId: 'internal_acme' },
-                        privateMetadata: { access_rules: rules },
-                    },
-                },
-            ],
-        }),
-    })
+let orgCount = 0
+/** Caches `userId`'s membership of a new organization, returning its Clerk ID. */
+async function member(userId, { permissions = [], privateMetadata = {}, organizationMetadata = {} } = {}) {
+    const id = `org_${++orgCount}`
+    const organization = { id, name: id, publicMetadata: { internalOrgId: `internal_${id}` }, privateMetadata: organizationMetadata }
+    await listUserOrgMemberships(userId, { listMemberships: async () => ({ data: [{ organization, permissions, privateMetadata }] }) })
+    return id
 }
 
-test('a restricted member signs their access into the token, which lasts 15 minutes', async () => {
-    await memberOf('user_eu', { access: { acc_eu: euSupport } })
-    const token = claims((await resolveClerkConsoleJwt('user_eu', 'org_acme')).jwt)
-    assert.deepEqual(token.access, { pod_id: POD, permissions: { message_read: true } })
-    assert.equal(token.exp - token.iat, 15 * 60)
-})
-
-test('a restricted member uses the access they selected, else their first', async () => {
-    await memberOf('user_two', { access: { acc_eu: euSupport, acc_billing: billing } })
-    assert.deepEqual(claims((await resolveClerkConsoleJwt('user_two', 'org_acme')).jwt).access, {
-        pod_id: POD,
-        permissions: { message_read: true },
-    })
-    chosenAccess.set('user_two', { org_acme: 'acc_billing' })
-    assert.deepEqual(claims((await resolveClerkConsoleJwt('user_two', 'org_acme')).jwt).access, {
-        inbox_id: 'billing@acme.com',
-        permissions: null,
-    })
-    // A choice that names access they no longer have falls back to their first.
-    chosenAccess.set('user_two', { org_acme: 'acc_gone' })
-    assert.equal(claims((await resolveClerkConsoleJwt('user_two', 'org_acme')).jwt).access.pod_id, POD)
-})
-
-test("a restricted member gets the access of the directory groups they're in", async () => {
-    const rules = { rul_support: { directory_id: 'dir_1', group_id: 'grp_support', group_name: 'Support', ...billing } }
-    groupMembers.set('dir_1/grp_support', ['user_in_group'])
-    await memberOf('user_in_group', { rules })
-    assert.equal(claims((await resolveClerkConsoleJwt('user_in_group', 'org_acme')).jwt).access.inbox_id, 'billing@acme.com')
-
-    await memberOf('user_outside', { rules })
-    await assert.rejects(resolveClerkConsoleJwt('user_outside', 'org_acme'), NoAccessError)
-})
-
-test('a restricted member with no access is told so, and gets no token', async () => {
-    await memberOf('user_none')
-    await assert.rejects(resolveClerkConsoleJwt('user_none', 'org_acme'), NoAccessError)
-})
-
-test('a member without the restriction gets a token with no access claim, as before', async () => {
-    await memberOf('user_full', { permissions: ['org:sys_memberships:read'], access: { acc_eu: euSupport } })
-    const token = claims((await resolveClerkConsoleJwt('user_full', 'org_acme')).jwt)
+test('an Admin or Member who allowed Full access signs no claim, for 24 hours', async () => {
+    const org = await member('user_admin', { privateMetadata: { custom_profiles: { cus_read: readOnly('full') } } })
+    const token = claims((await resolveClerkConsoleJwt('user_admin', org, CLIENT)).jwt)
     assert.equal(token.access, undefined)
     assert.equal(token.exp - token.iat, 24 * 60 * 60)
 })
 
-test('entries and rules that do not parse are left out, as the console leaves them out', () => {
-    const entries = memberEntries({
-        access: {
-            ok: euSupport,
-            badPod: { name: 'Not a pod', scope: { pod_id: 'eu' }, permissions: 'all' },
-            both: { name: 'Both', scope: { pod_id: POD, inbox_id: 'a@acme.com' }, permissions: 'all' },
-            noName: { name: ' ', scope: {}, permissions: 'all' },
-            nullGrant: { name: 'Null', scope: {}, permissions: null },
+test('a connection allowed with a custom profile signs it, for 15 minutes; another client keeps Full access', async () => {
+    const org = await member('user_member', {
+        privateMetadata: { custom_profiles: { cus_read: readOnly('full') }, oauth_client_profiles: { [CLIENT]: 'cus_read' } },
+    })
+    const token = claims((await resolveClerkConsoleJwt('user_member', org, CLIENT)).jwt)
+    assert.deepEqual(token.access, { permissions: { message_read: true, inbox_read: true } })
+    assert.equal(token.exp - token.iat, 15 * 60)
+    assert.equal(claims((await resolveClerkConsoleJwt('user_member', org, 'cl_other')).jwt).access, undefined)
+})
+
+test("a Restricted member's connection uses the profile it was allowed with, else their first assigned one", async () => {
+    const privateMetadata = { assigned_profiles: { asg_support: support, asg_billing: billing }, custom_profiles: { cus_read: readOnly('asg_support') } }
+    const org = await member('user_restricted', { permissions: ['org:access:restricted'], privateMetadata })
+    // In name order, Billing inbox comes first.
+    assert.deepEqual(claims((await resolveClerkConsoleJwt('user_restricted', org, CLIENT)).jwt).access, { inbox_id: 'billing@acme.com', permissions: null })
+
+    const chosen = await member('user_restricted_2', {
+        permissions: ['org:access:restricted'],
+        privateMetadata: { ...privateMetadata, oauth_client_profiles: { [CLIENT]: 'cus_read' } },
+    })
+    // Narrowed inside Support: its pod, and only the permissions both grant.
+    assert.deepEqual(claims((await resolveClerkConsoleJwt('user_restricted_2', chosen, CLIENT)).jwt).access, {
+        pod_id: POD,
+        permissions: { message_read: true },
+    })
+})
+
+test("a Restricted member gets their directory groups' profiles, not other groups'", async () => {
+    groupMembers.set('dir_1/grp_support', ['user_in_group'])
+    groupMembers.set('dir_1/grp_sales', ['user_someone_else'])
+    const organizationMetadata = {
+        group_profiles: {
+            grp_a: { ...support, directory_id: 'dir_1', group_id: 'grp_support', group_name: 'Support' },
+            grp_b: { ...billing, name: 'Sales', directory_id: 'dir_1', group_id: 'grp_sales', group_name: 'Sales' },
+        },
+    }
+    const org = await member('user_in_group', { permissions: ['org:access:restricted'], organizationMetadata })
+    assert.deepEqual(claims((await resolveClerkConsoleJwt('user_in_group', org, CLIENT)).jwt).access, {
+        pod_id: POD,
+        permissions: { message_read: true, message_send: true },
+    })
+})
+
+test('a connection whose profile was removed, or no longer fits, is refused rather than widened', async () => {
+    const removed = await member('user_removed', { privateMetadata: { oauth_client_profiles: { [CLIENT]: 'cus_gone' } } })
+    await assert.rejects(resolveClerkConsoleJwt('user_removed', removed, CLIENT), NoAccessProfileError)
+
+    // Its parent, Support, was taken away by an admin.
+    const orphaned = await member('user_orphaned', {
+        permissions: ['org:access:restricted'],
+        privateMetadata: {
+            assigned_profiles: { asg_billing: billing },
+            custom_profiles: { cus_read: readOnly('asg_support') },
+            oauth_client_profiles: { [CLIENT]: 'cus_read' },
         },
     })
-    assert.deepEqual(
-        entries.map((entry) => entry.id),
-        ['ok']
+    await assert.rejects(resolveClerkConsoleJwt('user_orphaned', orphaned, CLIENT), NoAccessProfileError)
+})
+
+test('a Restricted member with no profile is refused', async () => {
+    const org = await member('user_nothing', { permissions: ['org:access:restricted'] })
+    await assert.rejects(resolveClerkConsoleJwt('user_nothing', org, CLIENT), /none yet/)
+})
+
+test('a token issued after the cached memberships were read reads them again, with the consent screen choice', async () => {
+    let reads = 0
+    let privateMetadata = { custom_profiles: { cus_read: readOnly('full') } }
+    const organization = { id: 'org_fresh', name: 'Fresh', publicMetadata: { internalOrgId: 'internal_fresh' }, privateMetadata: {} }
+    const listMemberships = async () => {
+        reads++
+        return { data: [{ organization, permissions: [], privateMetadata }] }
+    }
+    const before = Date.now() - 1000
+    await listUserOrgMemberships('user_fresh', { listMemberships })
+    // The consent screen stores the choice, then Clerk issues the token.
+    privateMetadata = { ...privateMetadata, oauth_client_profiles: { [CLIENT]: 'cus_read' } }
+    const issuedAt = Date.now() + 1000
+
+    // An older token is served from the cache; the new one is not.
+    await listUserOrgMemberships('user_fresh', { listMemberships }, before)
+    assert.equal(reads, 1)
+    const memberships = await listUserOrgMemberships('user_fresh', { listMemberships }, issuedAt)
+    assert.equal(reads, 2)
+    assert.equal(memberships[0].privateMetadata.oauth_client_profiles[CLIENT], 'cus_read')
+})
+
+test('profiles and narrowing match the console', async () => {
+    // A pod narrowed to an inbox names both; a scope outside the parent doesn't fit.
+    assert.deepEqual(narrowedClaim({ pod_id: POD, permissions: null }, { name: 'x', scope: { inbox_id: 'a@b.c' }, permissions: 'all' }), {
+        pod_id: POD,
+        inbox_id: 'a@b.c',
+        permissions: null,
+    })
+    assert.equal(narrowedClaim({ inbox_id: 'a@b.c', permissions: null }, { name: 'x', scope: { pod_id: POD }, permissions: 'all' }), null)
+
+    // Profiles that don't parse, or whose ID isn't their kind's, are left out.
+    const profiles = await memberProfiles(
+        {
+            privateMetadata: {
+                assigned_profiles: { asg_ok: support, cus_wrong_prefix: billing, asg_bad: { name: '', scope: {}, permissions: 'all' } },
+                custom_profiles: { cus_ok: readOnly('asg_ok'), cus_bad_parent: readOnly('someone') },
+            },
+            organization: { privateMetadata: {} },
+        },
+        'user_x',
+        true,
+        async () => new Set()
     )
-    const rules = organizationRules({ access_rules: { ok: { directory_id: 'd', group_id: 'g', ...billing }, noGroup: { directory_id: 'd', ...billing } } })
     assert.deepEqual(
-        rules.map((rule) => rule.id),
-        ['ok']
+        profiles.map(({ id, available }) => [id, available]),
+        [
+            ['asg_ok', true],
+            ['cus_ok', true],
+        ]
     )
-    assert.deepEqual(accessClaim({ id: 'x', ...billing }), { inbox_id: 'billing@acme.com', permissions: null })
+    assert.equal(connectionProfile(profiles, undefined)?.id, 'asg_ok')
+    assert.equal(connectionProfile(profiles, 'cus_ok')?.id, 'cus_ok')
+    assert.equal(connectionProfile(profiles, 'full'), undefined)
 })

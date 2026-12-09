@@ -1,39 +1,84 @@
 /**
- * Member access (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md). A member whose Clerk role holds `org:access:restricted`
- * reaches only the access an admin gave them: their own entries, in their membership's private metadata, and the
- * entries of any directory group they are in, in the organization's private metadata. Each request uses one entry,
- * signed into the console JWT as its `access` claim, and the API enforces it like a restricted API key.
+ * Access profiles (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md). Everything a member can use in an organization is an
+ * access profile: a scope inside the organization and the permissions it grants (API key permission keys). The one a
+ * connection uses is signed into each request's console JWT as its `access` claim, and the API enforces it like a
+ * restricted API key.
  *
- * The console (agentmail-web apps/console/app/lib/member-access.ts) reads and writes these entries; this is the same
- * reading, kept in step with it. Pure apart from the group member lookup, so tests can import it.
+ * - **Full access**: built in for Admins and Members; no claim at all.
+ * - **Assigned profiles**: what admins give a Restricted member (Clerk role holding `org:access:restricted`), directly
+ *   (`assigned_profiles` on their membership) or through a directory group (`group_profiles` on the organization).
+ * - **Custom profiles**: narrowings of Full access or of an assigned profile (`custom_profiles` on the membership), whose
+ *   claim is computed from both every time, so it can never be wider than the profile it sits inside.
+ *
+ * Which profile a connection uses is chosen on the console's OAuth consent page, which stores it on the membership by
+ * OAuth client ID (`oauth_client_profiles`) before Clerk issues the connection's tokens.
+ *
+ * The console (agentmail-web apps/console/app/lib/member-access.ts) writes all of these; this is the same reading, kept
+ * in step with it. Pure apart from the group member lookup, so tests can import it.
  */
 
-/** One access: a scope inside the organization and the permissions it grants (API key permission keys). */
-export interface AccessEntry {
-    id: string
+/** A stored access profile: a scope inside the organization and the permissions it grants. */
+interface AccessProfile {
     name: string
     // {} is the whole organization; never a pod and an inbox at once.
     scope: { pod_id: string } | { inbox_id: string } | Record<string, never>
-    // Only granted keys; a missing key is denied. 'all': every permission within the scope.
+    // Only granted keys; a missing key is denied. 'all': every permission within the scope (and, for a custom profile,
+    // every one its parent grants).
     permissions: Record<string, boolean> | 'all'
 }
 
-interface AccessRule extends AccessEntry {
+interface GroupProfile extends AccessProfile {
     directory_id: string
     group_id: string
 }
 
-/** The API's `access` claim for an entry: its scope, and only the permissions it grants. */
+interface CustomProfile extends AccessProfile {
+    parent: string
+}
+
+/** The API's `access` claim: a scope, and only the permissions granted (null: all of them). */
 export type ConsoleAccessClaim = { pod_id?: string; inbox_id?: string; permissions: Record<string, true> | null }
 
+/** A profile a member can use. */
+export interface MemberProfile {
+    id: string
+    name: string
+    kind: 'full' | 'assigned' | 'group' | 'custom'
+    // The claim it signs; undefined for Full access.
+    claim: ConsoleAccessClaim | undefined
+    // A custom profile whose parent is gone, or no longer fits it, can't be used.
+    available: boolean
+}
+
+export const FULL_ACCESS_ID = 'full'
+
+const PROFILE_STORES = {
+    assigned: { key: 'assigned_profiles', prefix: 'asg_' },
+    group: { key: 'group_profiles', prefix: 'grp_' },
+    custom: { key: 'custom_profiles', prefix: 'cus_' },
+} as const
+
+type StoredProfileKind = keyof typeof PROFILE_STORES
+
+/** Membership private metadata key: the profile each OAuth client was allowed with, by client ID. */
+export const OAUTH_CLIENT_PROFILES_KEY = 'oauth_client_profiles'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const NAME_MAX_LENGTH = 100
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-function parseEntry(id: string, value: unknown): AccessEntry | undefined {
-    if (!isRecord(value) || typeof value.name !== 'string' || value.name.trim() === '' || !isRecord(value.scope)) return undefined
+function profileKind(id: string): 'full' | StoredProfileKind | undefined {
+    if (id === FULL_ACCESS_ID) return 'full'
+    return (Object.keys(PROFILE_STORES) as StoredProfileKind[]).find((kind) => id.startsWith(PROFILE_STORES[kind].prefix))
+}
+
+function parseAccessProfile(value: unknown): AccessProfile | undefined {
+    if (!isRecord(value) || typeof value.name !== 'string' || !isRecord(value.scope)) return undefined
+    const name = value.name.trim()
+    if (name === '' || name.length > NAME_MAX_LENGTH) return undefined
     const { pod_id, inbox_id, ...rest } = value.scope
     if (Object.keys(rest).length > 0 || (pod_id !== undefined && inbox_id !== undefined)) return undefined
-    const scope: AccessEntry['scope'] | undefined =
+    const scope: AccessProfile['scope'] | undefined =
         pod_id !== undefined
             ? typeof pod_id === 'string' && UUID.test(pod_id)
                 ? { pod_id }
@@ -46,51 +91,73 @@ function parseEntry(id: string, value: unknown): AccessEntry | undefined {
     if (scope === undefined) return undefined
     const { permissions } = value
     if (permissions !== 'all' && !(isRecord(permissions) && Object.values(permissions).every((granted) => typeof granted === 'boolean'))) return undefined
-    return { id, name: value.name.trim(), scope, permissions: permissions as Record<string, boolean> | 'all' }
+    return { name, scope, permissions: permissions as Record<string, boolean> | 'all' }
 }
 
-/** A member's own entries, from their membership's private metadata (`access`). An entry that doesn't parse is left out. */
-export function memberEntries(membershipPrivateMetadata: unknown): AccessEntry[] {
-    const stored = isRecord(membershipPrivateMetadata) ? membershipPrivateMetadata.access : undefined
-    if (!isRecord(stored)) return []
-    return Object.entries(stored).flatMap(([id, value]) => parseEntry(id, value) ?? [])
+function parseGroupProfile(value: unknown): GroupProfile | undefined {
+    if (!isRecord(value)) return undefined
+    const { directory_id, group_id } = value
+    if (typeof directory_id !== 'string' || directory_id === '' || typeof group_id !== 'string' || group_id === '') return undefined
+    const profile = parseAccessProfile(value)
+    return profile && { ...profile, directory_id, group_id }
 }
 
-/** An organization's directory group rules, from its private metadata (`access_rules`). */
-export function organizationRules(organizationPrivateMetadata: unknown): AccessRule[] {
-    const stored = isRecord(organizationPrivateMetadata) ? organizationPrivateMetadata.access_rules : undefined
+function parseCustomProfile(value: unknown): CustomProfile | undefined {
+    if (!isRecord(value) || typeof value.parent !== 'string') return undefined
+    const parentKind = profileKind(value.parent)
+    if (parentKind !== 'full' && parentKind !== 'assigned' && parentKind !== 'group') return undefined
+    const profile = parseAccessProfile(value)
+    return profile && { ...profile, parent: value.parent }
+}
+
+// The profiles of one kind in a Clerk object's private metadata. A profile that doesn't parse, or whose ID doesn't carry
+// its kind's prefix, is left out: never read as wider access.
+function storedProfiles<T>(metadata: unknown, kind: StoredProfileKind, parse: (value: unknown) => T | undefined): Array<T & { id: string }> {
+    const stored = isRecord(metadata) ? metadata[PROFILE_STORES[kind].key] : undefined
     if (!isRecord(stored)) return []
     return Object.entries(stored).flatMap(([id, value]) => {
-        if (!isRecord(value) || typeof value.directory_id !== 'string' || !value.directory_id) return []
-        if (typeof value.group_id !== 'string' || !value.group_id) return []
-        const entry = parseEntry(id, value)
-        return entry ? [{ ...entry, directory_id: value.directory_id, group_id: value.group_id }] : []
+        const profile = id.startsWith(PROFILE_STORES[kind].prefix) ? parse(value) : undefined
+        return profile ? [{ ...profile, id }] : []
     })
 }
 
-export function accessClaim(entry: AccessEntry): ConsoleAccessClaim {
+/** The claim a stored profile carries on its own: its scope and only the permissions it grants. */
+export function accessClaim(profile: AccessProfile): ConsoleAccessClaim {
     return {
-        ...entry.scope,
+        ...profile.scope,
         permissions:
-            entry.permissions === 'all'
+            profile.permissions === 'all'
                 ? null
-                : (Object.fromEntries(Object.entries(entry.permissions).filter(([, granted]) => granted)) as Record<string, true>),
+                : (Object.fromEntries(Object.entries(profile.permissions).filter(([, granted]) => granted)) as Record<string, true>),
     }
 }
 
-/** How an entry's scope reads to the member. */
-export function scopeLabel(scope: AccessEntry['scope']): string {
-    const { pod_id, inbox_id } = scope as { pod_id?: string; inbox_id?: string }
-    return inbox_id ? `Inbox ${inbox_id}` : pod_id ? `Pod ${pod_id}` : 'Entire organization'
-}
-
-/** How an entry's permissions read to the member. */
-export function permissionsLabel(permissions: AccessEntry['permissions']): string {
-    if (permissions === 'all') return 'All permissions'
-    const granted = Object.entries(permissions)
-        .filter(([, on]) => on)
-        .map(([key]) => key)
-    return granted.length > 0 ? granted.join(', ') : 'No permissions'
+/**
+ * A custom profile's claim: the narrower of its scope and its parent's (undefined: Full access), and the permissions both
+ * grant. Null when the two don't fit: another pod, another inbox, or a pod under an inbox. A pod narrowed to an inbox
+ * names both, and the API checks the inbox is in the pod.
+ */
+export function narrowedClaim(parent: ConsoleAccessClaim | undefined, profile: AccessProfile): ConsoleAccessClaim | null {
+    const own = accessClaim(profile)
+    const permissions =
+        parent?.permissions == null
+            ? own.permissions
+            : own.permissions === null
+              ? parent.permissions
+              : (Object.fromEntries(
+                    Object.keys(own.permissions)
+                        .filter((key) => parent.permissions?.[key])
+                        .map((key) => [key, true])
+                ) as Record<string, true>)
+    if (!parent || (parent.pod_id === undefined && parent.inbox_id === undefined)) return { ...profile.scope, permissions }
+    if (parent.inbox_id !== undefined) {
+        const { pod_id, inbox_id } = profile.scope as { pod_id?: string; inbox_id?: string }
+        if (pod_id !== undefined || (inbox_id !== undefined && inbox_id !== parent.inbox_id)) return null
+        return { ...(parent.pod_id ? { pod_id: parent.pod_id } : {}), inbox_id: parent.inbox_id, permissions }
+    }
+    const { pod_id, inbox_id } = profile.scope as { pod_id?: string; inbox_id?: string }
+    if (pod_id !== undefined && pod_id !== parent.pod_id) return null
+    return inbox_id !== undefined ? { pod_id: parent.pod_id, inbox_id, permissions } : { pod_id: parent.pod_id, permissions }
 }
 
 // A group's members are read from Clerk's Backend API (its SDK has no directory endpoints), at most once a minute per
@@ -127,34 +194,71 @@ export const clerkGroupMembers =
         return userIds
     }
 
-/** A restricted member's entries: their own, then each rule whose directory group they are in. */
-export async function restrictedMemberEntries(
+const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name)
+
+/**
+ * Every profile a member has in an organization, in the console's order: Full access (Admins and Members) or their
+ * assigned profiles, then the profiles of the directory groups they're in, then custom ones, each in name order.
+ */
+export async function memberProfiles(
     membership: { privateMetadata?: unknown; organization: { privateMetadata?: unknown } },
     clerkUserId: string,
+    restricted: boolean,
     groupMembers: GroupMemberLookup
-): Promise<AccessEntry[]> {
-    const own = memberEntries(membership.privateMetadata)
-    const rules = organizationRules(membership.organization.privateMetadata)
-    if (rules.length === 0) return own
-    const groups = [...new Map(rules.map((rule) => [`${rule.directory_id}/${rule.group_id}`, rule])).values()]
-    const memberOf = new Set(
-        (
-            await Promise.all(
-                groups.map(async (rule) =>
-                    (await groupMembers(rule.directory_id, rule.group_id)).has(clerkUserId) ? [`${rule.directory_id}/${rule.group_id}`] : []
+): Promise<MemberProfile[]> {
+    const base =
+        (kind: 'assigned' | 'group') =>
+        (profile: AccessProfile & { id: string }): MemberProfile => ({
+            id: profile.id,
+            name: profile.name,
+            kind,
+            claim: accessClaim(profile),
+            available: true,
+        })
+    let bases: MemberProfile[] = [{ id: FULL_ACCESS_ID, name: 'Full access', kind: 'full', claim: undefined, available: true }]
+    if (restricted) {
+        const groups = storedProfiles(membership.organization.privateMetadata, 'group', parseGroupProfile)
+        const distinct = new Map(groups.map((group) => [`${group.directory_id}/${group.group_id}`, group]))
+        const memberOf = new Set(
+            (
+                await Promise.all(
+                    [...distinct].map(async ([key, group]) => ((await groupMembers(group.directory_id, group.group_id)).has(clerkUserId) ? [key] : []))
                 )
-            )
-        ).flat()
-    )
-    return [
-        ...own,
-        ...rules
-            .filter((rule) => memberOf.has(`${rule.directory_id}/${rule.group_id}`))
-            .map(({ id, name, scope, permissions }) => ({ id, name, scope, permissions })),
-    ]
+            ).flat()
+        )
+        bases = [
+            ...storedProfiles(membership.privateMetadata, 'assigned', parseAccessProfile).sort(byName).map(base('assigned')),
+            ...groups
+                .filter((group) => memberOf.has(`${group.directory_id}/${group.group_id}`))
+                .sort(byName)
+                .map(base('group')),
+        ]
+    }
+    const customs = storedProfiles(membership.privateMetadata, 'custom', parseCustomProfile)
+        .sort(byName)
+        .map((profile): MemberProfile => {
+            const parent = bases.find((candidate) => candidate.id === profile.parent)
+            const claim = parent ? narrowedClaim(parent.claim, profile) : null
+            return { id: profile.id, name: profile.name, kind: 'custom', claim: claim ?? undefined, available: claim !== null }
+        })
+    return [...bases, ...customs]
 }
 
-/** The entry a request uses: the one the member chose (its id), else their first. None without entries. */
-export function chooseEntry(entries: readonly AccessEntry[], chosenId: string | undefined): AccessEntry | undefined {
-    return entries.find((entry) => entry.id === chosenId) ?? entries[0]
+/** The profile ID an OAuth client was allowed with, from a membership's private metadata. */
+export function oauthClientProfileId(membershipPrivateMetadata: unknown, clientId: string | undefined): string | undefined {
+    if (!clientId) return undefined
+    const stored = isRecord(membershipPrivateMetadata) ? membershipPrivateMetadata[OAUTH_CLIENT_PROFILES_KEY] : undefined
+    const id = isRecord(stored) ? stored[clientId] : undefined
+    return typeof id === 'string' ? id : undefined
+}
+
+/**
+ * The profile a connection uses: the one it was allowed with on the consent page, else the member's default, Full access
+ * or their first assigned profile. Undefined means the one it was allowed with can no longer be used, or a Restricted
+ * member has none: never a wider one in its place.
+ */
+export function connectionProfile(profiles: readonly MemberProfile[], allowedId: string | undefined): MemberProfile | undefined {
+    return allowedId !== undefined
+        ? profiles.find((profile) => profile.available && profile.id === allowedId)
+        : profiles.find((profile) => profile.available && profile.kind !== 'custom')
 }

@@ -90,7 +90,7 @@ const coreTools = [
   'create_list_entry',
   'delete_list_entry',
 ]
-const oauthTools = ['list_organizations', 'select_organization', 'list_access', 'select_access']
+const oauthTools = ['list_organizations', 'select_organization']
 // Always empty now: credential requirements are enforced by the API, not
 // refused client-side by auth kind.
 const apiKeyOnlyTools = []
