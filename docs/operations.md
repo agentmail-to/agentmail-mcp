@@ -75,6 +75,18 @@ query Manufact's `metrics_hourly` for `mcp_method = 'subscriptions/listen'` by
 `client_name`. The count should fall toward zero. A rise means some client
 reconnects on the graceful close.
 
+The server declares `resources` and `prompts` with nothing in them, both with
+`listChanged: false`. `resources/list`, `resources/templates/list` and
+`prompts/list` return empty lists; `resources/read` and `prompts/get` return
+`-32602`. Codex calls the resource list methods even when
+they are not advertised, and before this got `-32601` for each call (up to 63k a
+day in December 2026). Clients that do check capabilities may now call these
+list methods when they connect. The calls are not billed, and each answer is an
+empty list. To check after a deploy, query Manufact's `metrics_hourly` for those
+three methods by `client_name`. `-32601` should disappear. Expect a new baseline
+of calls, roughly one per connection from Claude Code, Cursor and ChatGPT. If
+the volume is a problem, serve them from the protocol fast path.
+
 SDK clients parse results through their own schemas and drop keys they do not
 recognize, including unknown server capabilities. Test what the server sends by
 reading the HTTP response, not a client's parsed view.

@@ -1423,6 +1423,11 @@ const TOOLS_LIST_CACHE_HINT = { ttlMs: 5 * 60 * 1000, cacheScope: 'private' } as
  * requestTimeout cut it at 30 s, about 550k a day, each in an admission slot
  * (Manufact, 2026-10-13..19). With it false, SDK clients open no listen stream,
  * and one opened anyway is acknowledged and ended at once.
+ *
+ * `resources` and `prompts` are declared with nothing in them, so the SDK
+ * answers their list methods with empty lists. Codex calls resources/list and
+ * resources/templates/list whether or not they are advertised, and got -32601
+ * (up to 63k a day, 2026-12). listChanged is false for the same reason as tools.
  */
 export function createMcpServer(auth: AuthSource, options: { events?: boolean } = {}): McpServer {
     const server = new McpServer(
@@ -1432,6 +1437,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             cacheHints: { 'tools/list': TOOLS_LIST_CACHE_HINT },
             capabilities: {
                 tools: { listChanged: false },
+                resources: { listChanged: false },
+                prompts: { listChanged: false },
                 // `events` is not in the SDK's capability type; the SDK passes it through.
                 ...(options.events && ({ events: {} } as Record<string, unknown>)),
             },
