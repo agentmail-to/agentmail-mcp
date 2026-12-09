@@ -46,6 +46,8 @@ globalThis.fetch = async (input) => {
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
 process.env.CONSOLE_JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' })
+// The Clerk SDK refuses to call without a secret key; the stand-in above answers, so any value does.
+process.env.CLERK_SECRET_KEY = 'sk_test_member_access'
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://api.example.test'
 const { listUserOrgMemberships, resolveClerkConsoleJwt, NoAccessError } = await import('../packages/server/build/index.js')
