@@ -126,15 +126,18 @@ test('an unauthenticated server/discover gets the OAuth challenge, as initialize
 // deploy, and clients see it on their next tools/list. Advertising listChanged made Claude Code
 // open subscriptions/listen streams that sat idle in an admission slot until requestTimeout cut
 // them at 30 s, about 550k a day (Manufact, 2026-10-13..19).
-test('a 2026-07-28 client that watches the tool list opens no listen stream', async (t) => {
-    const client = await connect(t, { pin: '2026-07-28' }, { listChanged: { tools: { onChanged: () => {} } } })
+test('a 2026-07-28 client that watches the tool, prompt and resource lists opens no listen stream', async (t) => {
+    const watch = { onChanged: () => {} }
+    const client = await connect(t, { pin: '2026-07-28' }, { listChanged: { tools: watch, prompts: watch, resources: watch } })
     assert.equal(client.getProtocolEra(), 'modern')
     assert.equal(client.autoOpenedSubscription, undefined)
 })
 
-test('neither era advertises tools.listChanged', async () => {
+test('neither era advertises listChanged for tools, prompts or resources', async () => {
     const { result: discover } = await messageOf(await modern('server/discover'))
-    assert.equal(discover.capabilities.tools.listChanged, false)
+    for (const capability of ['tools', 'prompts', 'resources']) {
+        assert.equal(discover.capabilities[capability].listChanged, false, capability)
+    }
 
     const legacy = await fetch(url, {
         method: 'POST',
@@ -147,7 +150,42 @@ test('neither era advertises tools.listChanged', async () => {
         }),
     })
     const { result: initialize } = await messageOf(legacy)
-    assert.equal(initialize.capabilities.tools.listChanged, false)
+    for (const capability of ['tools', 'prompts', 'resources']) {
+        assert.equal(initialize.capabilities[capability].listChanged, false, capability)
+    }
+})
+
+/** A raw 2025-era request with no initialize first, as Codex sends resources/list. */
+const legacy = (method, params) =>
+    fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-api-key': 'am_dummy' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params && { params }) }),
+    })
+
+// Codex calls resources/list and resources/templates/list whether or not they are advertised.
+test('resources and prompts list empty in both eras', async (t) => {
+    for (const mode of ['legacy', { pin: '2026-07-28' }]) {
+        const client = await connect(t, mode)
+        assert.deepEqual((await client.listResources()).resources, [])
+        assert.deepEqual((await client.listResourceTemplates()).resourceTemplates, [])
+        assert.deepEqual((await client.listPrompts()).prompts, [])
+    }
+
+    const { result: resources } = await messageOf(await legacy('resources/list'))
+    assert.deepEqual(resources.resources, [])
+    const { result: templates } = await messageOf(await legacy('resources/templates/list'))
+    assert.deepEqual(templates.resourceTemplates, [])
+    const { result: prompts } = await messageOf(await legacy('prompts/list'))
+    assert.deepEqual(prompts.prompts, [])
+})
+
+test('reading a resource or getting a prompt is a not-found error', async () => {
+    const { error: read } = await messageOf(await legacy('resources/read', { uri: 'agentmail://nothing' }))
+    assert.equal(read.code, -32602)
+    assert.equal(read.data.uri, 'agentmail://nothing')
+    const { error: prompt } = await messageOf(await legacy('prompts/get', { name: 'nothing' }))
+    assert.equal(prompt.code, -32602)
 })
 
 // For a client that listens anyway: nothing it asks for can be honored, so the stream is
