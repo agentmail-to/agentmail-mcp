@@ -250,6 +250,33 @@ cheapest defense. `requests.pings_fast_path` in `/health` counts them.
 
 Each AgentMail API tool an OAuth user calls is reported as `mcp.tool.used`, under the same distinct ID, at most once a day (UTC) per user, organization and tool from each instance. Properties: `tool`, `organization_id` and `clerk_organization_id` (the organization the call was routed to, which the token does not always name), `mcp_user_agent`. A call that reaches no organization is not reported, and an event PostHog did not take is sent again on the user's next call of that tool. It answers who comes back after sign-up, and whether to read or to send, which otherwise takes a request-log query. Count distinct users, not events: instances and restarts repeat them. API-key calls, `get_started` and the organization tools are not reported.
 
+Each routed OAuth `get_agenda` call also reports `mcp.get_agenda.completed` after the toolkit returns or fails. This includes repeated checks and each page, even when the daily tool-use event was suppressed. The event uses the same Clerk user ID, routed organization IDs and `mcp_user_agent` as `mcp.tool.used`. It records `is_first_page` and `window_type` (`custom` if either time bound was supplied, otherwise `default`). It omits inbox addresses, event content and IDs, timestamps from the requested window, page tokens and error text.
+
+| `outcome` | What the caller received |
+| --- | --- |
+| `nonempty` | At least one event on this page |
+| `empty` | Zero events on the first page and no next page |
+| `empty_page` | Zero events on a continuation page or a page with more results to check |
+| `failed` | An error or no usable event list. Only successful responses include `event_count` (events on this page) and `has_more`. |
+
+For the share of successful initial checks returning events, use the query below. It keeps empty pages with a next page in the denominator and shows them separately because the whole window may have events. Filter to `Claude-User` for the Claude cohort. An empty window may still answer an availability question.
+
+```sql
+SELECT properties.mcp_user_agent AS client,
+       countIf(properties.outcome = 'nonempty') AS with_events,
+       countIf(properties.outcome = 'empty') AS empty_windows,
+       countIf(properties.outcome = 'empty_page') AS inconclusive,
+       countIf(properties.outcome = 'failed') AS failures,
+       round(100.0 * countIf(properties.outcome = 'nonempty') /
+             nullIf(countIf(properties.outcome IN ('nonempty', 'empty', 'empty_page')), 0), 1) AS pct_with_events
+FROM events
+WHERE event = 'mcp.get_agenda.completed'
+  AND timestamp >= now() - INTERVAL 7 DAY
+  AND properties.is_first_page = true
+GROUP BY client
+ORDER BY with_events DESC
+```
+
 - `POSTHOG_API_KEY`: the PostHog project token (the public one the console uses). Unset, nothing is sent.
 - `POSTHOG_HOST` (default `https://us.i.posthog.com`).
 

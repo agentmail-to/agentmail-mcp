@@ -90,3 +90,88 @@ test('an OAuth user\'s tool calls are reported once a day per tool, and API-key 
         globalThis.fetch = realFetch
     }
 })
+
+test('get_agenda reports every routed OAuth result without leaking calendar data', async (t) => {
+    t.mock.method(clerkClient.users, 'getOrganizationMembershipList', async () => ({
+        data: [{ organization: { id: 'org_agenda', name: 'Test', publicMetadata: { internalOrgId: 'internal_agenda' } } }],
+    }))
+    const captured = []
+    let page
+    let failAnalytics = false
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        if (String(url) === 'https://posthog.example.test/i/v0/e/') {
+            captured.push(JSON.parse(init.body))
+            if (failAnalytics) throw new Error('PostHog unavailable')
+            return new Response(null, { status: 200 })
+        }
+        assert.match(String(url), /\/calendar\/agenda/)
+        return page
+    })
+    const connect = async (auth) => {
+        const [ct, st] = InMemoryTransport.createLinkedPair()
+        const server = createMcpServer(auth)
+        const client = new Client({ name: 'agenda-test', version: '1.0.0' })
+        t.after(async () => {
+            await client.close()
+            await server.close()
+        })
+        await server.connect(st)
+        await client.connect(ct)
+        await client.listTools()
+        return (response, args = {}) => {
+            page = response
+            return client.callTool({ name: 'get_agenda', arguments: { inboxId: 'private@example.com', ...args } })
+        }
+    }
+    // No org in this token. Attribute results to the organization actually selected.
+    const check = await connect({ kind: 'clerk', clerkUserId: 'user_agenda', userAgent: 'Claude-User' })
+    const event = {
+        event_id: '0f0e5d4c-1b2a-4c3d-8e9f-a0b1c2d3e4f5',
+        title: 'Private meeting',
+        kind: 'single',
+        status: 'confirmed',
+        all_day: false,
+        start: '2026-12-23T09:00:00',
+        end: '2026-12-23T09:15:00',
+        timezone: 'Etc/UTC',
+        start_at: '2026-12-23T09:00:00Z',
+        end_at: '2026-12-23T09:15:00Z',
+        attendee_count: 0,
+        source: 'api',
+        created_at: '2026-12-20T09:00:00Z',
+        updated_at: '2026-12-20T09:00:00Z',
+    }
+    const empty = { count: 0, events: [] }
+    const populated = { count: 2, events: [event, { ...event, event_id: '95e9be4b-18c5-4af5-b042-c11b8ad33157' }] }
+    const pageToken = 'private-next-page'
+    assert.deepEqual((await check(Response.json(empty))).structuredContent, empty)
+    const result = await check(Response.json(populated), { after: '2026-12-21T09:00:00Z' })
+    assert.equal(result.structuredContent?.events[0].title, event.title, result.content[0].text)
+    await check(Response.json({ ...empty, next_page_token: pageToken }))
+    await check(Response.json(empty), { pageToken })
+    await check(Response.json(populated), { pageToken })
+    const denied = await check(Response.json({ message: 'Private failure' }, { status: 403 }))
+    assert.equal(denied.isError, true)
+    failAnalytics = true
+    assert.deepEqual((await check(Response.json(empty))).structuredContent, empty)
+    const apiKeyCheck = await connect({ kind: 'apiKey', apiKey: 'am_test_key' })
+    assert.deepEqual((await apiKeyCheck(Response.json(empty))).structuredContent, empty)
+
+    const identity = { organization_id: 'internal_agenda', clerk_organization_id: 'org_agenda', mcp_user_agent: 'Claude-User' }
+    const envelope = { api_key: 'phc_test', distinct_id: 'user_agenda' }
+    const completed = (properties) => ({
+        ...envelope,
+        event: 'mcp.get_agenda.completed',
+        properties: { ...identity, is_first_page: true, window_type: 'default', ...properties },
+    })
+    assert.deepEqual(captured, [
+        { ...envelope, event: 'mcp.tool.used', properties: { ...identity, tool: 'get_agenda' } },
+        completed({ outcome: 'empty', event_count: 0, has_more: false }),
+        completed({ outcome: 'nonempty', event_count: 2, has_more: false, window_type: 'custom' }),
+        completed({ outcome: 'empty_page', event_count: 0, has_more: true }),
+        completed({ outcome: 'empty_page', event_count: 0, has_more: false, is_first_page: false }),
+        completed({ outcome: 'nonempty', event_count: 2, has_more: false, is_first_page: false }),
+        completed({ outcome: 'failed' }),
+        completed({ outcome: 'empty', event_count: 0, has_more: false }),
+    ])
+})

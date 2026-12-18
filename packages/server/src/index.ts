@@ -86,7 +86,7 @@ function wsUrlFor(apiUrl: string): string {
     return apiUrl.replace('https://api.', 'wss://ws.')
 }
 
-// Product analytics: the get_started test, and which tools OAuth users call each day.
+// Product analytics for get_started, daily OAuth tool use and individual agenda results.
 // POSTHOG_API_KEY is the PostHog project token, the public one the console ships to browsers;
 // unset, nothing is sent.
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY
@@ -123,6 +123,8 @@ function captureEvent(event: string, distinctId: string, properties: Record<stri
 let toolUseDay = ''
 const toolUseReported = new Set<string>()
 
+type ToolOrganization = { clerkOrgId: string; organizationId: string }
+
 /**
  * Report that an OAuth user called a tool today, so analysis can tell who comes back, and for
  * what, without reading request logs. One event a day per user, organization and tool from each
@@ -131,7 +133,7 @@ const toolUseReported = new Set<string>()
  */
 function captureToolUse(
     auth: Extract<AuthSource, { kind: 'clerk' }>,
-    organization: { clerkOrgId: string; organizationId: string },
+    organization: ToolOrganization,
     tool: string
 ): void {
     if (!POSTHOG_API_KEY) return
@@ -151,6 +153,37 @@ function captureToolUse(
     }).then((reported) => {
         // PostHog did not take it, so the user's next call of this tool tries again.
         if (!reported) toolUseReported.delete(key)
+    })
+}
+
+// Count each routed OAuth attempt, including repeat checks suppressed by captureToolUse.
+// An empty page only proves the window was empty if it was both the first and last page.
+function captureAgendaResult(
+    auth: Extract<AuthSource, { kind: 'clerk' }>,
+    organization: ToolOrganization,
+    args: Record<string, unknown>,
+    result: ToolResult
+): void {
+    if (!POSTHOG_API_KEY) return
+    const firstPage = !args.pageToken
+    const { events, nextPageToken } = result.structuredContent ?? {}
+    const properties = {
+        organization_id: organization.organizationId,
+        clerk_organization_id: organization.clerkOrgId,
+        mcp_user_agent: auth.userAgent,
+        is_first_page: firstPage,
+        window_type: args.after || args.before ? 'custom' : 'default',
+    }
+    if (result.isError || !Array.isArray(events)) {
+        void captureEvent('mcp.get_agenda.completed', auth.clerkUserId, { ...properties, outcome: 'failed' })
+        return
+    }
+    const hasMore = Boolean(nextPageToken)
+    void captureEvent('mcp.get_agenda.completed', auth.clerkUserId, {
+        ...properties,
+        outcome: events.length > 0 ? 'nonempty' : firstPage && !hasMore ? 'empty' : 'empty_page',
+        event_count: events.length,
+        has_more: hasMore,
     })
 }
 
@@ -1482,6 +1515,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         }
         server.registerTool(tool.name, config, async (args: Record<string, unknown>, ctx) => {
             const signal = ctx.mcpReq.signal
+            let routed: ToolOrganization | undefined
+            let result: ToolResult
             try {
                 let client: AgentMailClient
                 if (auth.kind === 'clerk') {
@@ -1491,6 +1526,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                         auth.clerkClientId,
                         auth.clerkTokenIssuedAt
                     )
+                    routed = organization
                     captureToolUse(auth, organization, tool.name)
                     client = buildClient(jwt, region, signal, auth.userAgent)
                 } else if (auth.kind === 'apiKey') {
@@ -1507,13 +1543,16 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 // client it was built with, so hand the per-call client to
                 // invoke(), which the toolkit added for this multi-tenant
                 // case, instead of building a fresh toolkit per call.
-                const result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, args, { signal }))
-                if (tool.name !== 'delete_event' || !result.structuredContent) return result
-                const { deletionId: _deletionId, ...structuredContent } = result.structuredContent
-                return { ...result, structuredContent, content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }] }
+                result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, args, { signal }))
+                if (tool.name === 'delete_event' && result.structuredContent) {
+                    const { deletionId: _deletionId, ...structuredContent } = result.structuredContent
+                    return { ...result, structuredContent, content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }] }
+                }
             } catch (error) {
-                return withInboxHint(tool.name, args, toolFailure(tool.name, error))
+                result = withInboxHint(tool.name, args, toolFailure(tool.name, error))
             }
+            if (tool.name === 'get_agenda' && auth.kind === 'clerk' && routed) captureAgendaResult(auth, routed, args, result)
+            return result
         })
     }
 
