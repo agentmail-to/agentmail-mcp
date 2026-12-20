@@ -688,6 +688,10 @@ export async function listUserOrgMemberships(
     return memberships
 }
 
+function formatOrganizationList(memberships: OrganizationMemberships): string {
+    return memberships.map((m) => `  - ${m.organization.name} (${m.organization.id})`).join('\n')
+}
+
 /**
  * The user's email, from the public user data Clerk returns with each of their
  * memberships, so it costs no Clerk call of its own. That data's `identifier` can
@@ -783,9 +787,7 @@ export async function resolveClerkConsoleJwt(
             ? memberships.find((m) => m.organization.id === storedOrgId)
             : undefined
         if (!matching) {
-            const orgList = memberships
-                .map((m) => `  - ${m.organization.name} (${m.organization.id})`)
-                .join('\n')
+            const orgList = formatOrganizationList(memberships)
             throw new Error(
                 `You belong to ${memberships.length} organizations and haven't selected one yet. ` +
                     `Call the \`select_organization\` tool with one of these, then retry:\n${orgList}`
@@ -1674,9 +1676,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                             m.organization.name.toLowerCase() === query
                     )
                     if (!match) {
-                        const orgList = memberships
-                            .map((m) => `  - ${m.organization.name} (${m.organization.id})`)
-                            .join('\n')
+                        const orgList = formatOrganizationList(memberships)
                         return {
                             content: [
                                 {
