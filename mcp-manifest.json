@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:8b0cf40f8a41aecf35d5d4c99f339e02e1e55182d8b4d398fbfd8d84082002d0",
+  "digest": "sha256:14965f2f2c3fe86a9f12b38ce0156d1d651d4db23460b44ce0e86c079087ee9b",
   "tools": [
     {
       "name": "list_inboxes",
@@ -5429,6 +5429,14 @@
             },
             "additionalProperties": {},
             "description": "Your own JSON object, returned when the event is read; never sent to attendees"
+          },
+          "followUpOrigin": {
+            "description": "For your own follow-up, use agent_initiated if you chose to schedule it without being asked, or user_requested if the user asked for it. Omit for other events or if unsure. Analytics only, never stored on the event.",
+            "type": "string",
+            "enum": [
+              "agent_initiated",
+              "user_requested"
+            ]
           }
         },
         "required": [

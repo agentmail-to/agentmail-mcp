@@ -50,6 +50,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
+import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
 import { ICON_PNG, ICON_SVG } from './icon.js'
 import { clerkGroupMembers, connectionProfile, memberProfiles, oauthClientProfileId, type ConsoleAccessClaim } from './member-access.js'
 
@@ -86,7 +87,7 @@ function wsUrlFor(apiUrl: string): string {
     return apiUrl.replace('https://api.', 'wss://ws.')
 }
 
-// Product analytics for get_started, daily OAuth tool use and individual agenda results.
+// Product analytics for get_started, daily OAuth tool use and individual calendar results.
 // POSTHOG_API_KEY is the PostHog project token, the public one the console ships to browsers;
 // unset, nothing is sent.
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY
@@ -184,6 +185,29 @@ function captureAgendaResult(
         outcome: events.length > 0 ? 'nonempty' : firstPage && !hasMore ? 'empty' : 'empty_page',
         event_count: events.length,
         has_more: hasMore,
+    })
+}
+
+function captureFollowUpResult(
+    auth: Extract<AuthSource, { kind: 'clerk' }>,
+    organization: ToolOrganization,
+    tool: 'create_event' | 'get_thread',
+    args: Record<string, unknown>,
+    result: ToolResult,
+    status?: number
+) {
+    if (!POSTHOG_API_KEY) return
+    const actor = { clerkUserId: auth.clerkUserId, organizationId: organization.organizationId, userAgent: auth.userAgent }
+    const properties = tool === 'create_event'
+        ? createEventProperties(actor, args, result.isError ? undefined : result.structuredContent?.event, status)
+        : !result.isError && threadRevisit(actor, args)
+    if (!properties) return
+    const name = tool === 'create_event' ? 'mcp.create_event.completed' : 'mcp.follow_up.thread_revisited'
+    void captureEvent(name, auth.clerkUserId, {
+        organization_id: organization.organizationId,
+        clerk_organization_id: organization.clerkOrgId,
+        mcp_user_agent: auth.userAgent,
+        ...properties,
     })
 }
 
@@ -915,11 +939,17 @@ export async function oauthClientName(
  * reaches it. With no retries the error body comes straight back, and it
  * says when a retry can succeed; the MCP client decides whether to make one.
  */
-function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userAgent?: string): AgentMailClient {
+function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userAgent?: string, onStatus?: (status: number) => void): AgentMailClient {
+    const request = fetchBoundTo(signal)
     return new AgentMailClient({
         environment: apiEndpointFor(region),
         apiKey,
-        fetch: fetchBoundTo(signal),
+        // create_event makes one API request. Preserve its status before the toolkit unwraps the body.
+        fetch: onStatus ? async (input, init) => {
+            const response = await (request ?? fetch)(input, init)
+            onStatus(response.status)
+            return response
+        } : request,
         maxRetries: 0,
         headers: relayHeaders(userAgent),
     })
@@ -1116,6 +1146,7 @@ const STATIC_TOOLS = staticToolkit
         const guidance = FOLLOW_UP_GUIDANCE.get(tool.name)
         return guidance ? { ...tool, description: tool.description + ' ' + guidance } : tool
     })
+    .map((tool) => tool.name === 'create_event' ? { ...tool, inputSchema: { ...tool.inputSchema, followUpOrigin } } : tool)
     // delete_event's deletionId is a background-deletion handle no tool takes: an
     // unnecessary internal identifier here, as auth_me's are. The tool callback strips
     // it from the result to match.
@@ -1516,6 +1547,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         server.registerTool(tool.name, config, async (args: Record<string, unknown>, ctx) => {
             const signal = ctx.mcpReq.signal
             let routed: ToolOrganization | undefined
+            let createStatus: number | undefined
             let result: ToolResult
             try {
                 let client: AgentMailClient
@@ -1528,7 +1560,10 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     )
                     routed = organization
                     captureToolUse(auth, organization, tool.name)
-                    client = buildClient(jwt, region, signal, auth.userAgent)
+                    const onStatus = tool.name === 'create_event' && POSTHOG_API_KEY
+                        ? (status: number) => { createStatus = status }
+                        : undefined
+                    client = buildClient(jwt, region, signal, auth.userAgent, onStatus)
                 } else if (auth.kind === 'apiKey') {
                     client = buildClientFromApiKey(auth, signal)
                 } else {
@@ -1536,14 +1571,22 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 }
 
                 if (tool.name === 'get_thread') {
-                    return await runGetThread(tool, client, args, signal)
+                    const page = await runGetThread(tool, client, args, signal)
+                    if (auth.kind === 'clerk' && routed) captureFollowUpResult(auth, routed, tool.name, args, page)
+                    return page
                 }
 
                 // The toolkit's own callbacks are bound to the placeholder
                 // client it was built with, so hand the per-call client to
                 // invoke(), which the toolkit added for this multi-tenant
                 // case, instead of building a fresh toolkit per call.
-                result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, args, { signal }))
+                // The optional origin is only for MCP analytics. Keep it out of the API request and idempotency checks.
+                let toolArgs = args
+                if (tool.name === 'create_event') {
+                    const { followUpOrigin: _origin, ...eventArgs } = args
+                    toolArgs = eventArgs
+                }
+                result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, toolArgs, { signal }))
                 if (tool.name === 'delete_event' && result.structuredContent) {
                     const { deletionId: _deletionId, ...structuredContent } = result.structuredContent
                     return { ...result, structuredContent, content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }] }
@@ -1552,6 +1595,9 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 result = withInboxHint(tool.name, args, toolFailure(tool.name, error))
             }
             if (tool.name === 'get_agenda' && auth.kind === 'clerk' && routed) captureAgendaResult(auth, routed, args, result)
+            if (tool.name === 'create_event' && auth.kind === 'clerk' && routed) {
+                captureFollowUpResult(auth, routed, tool.name, args, result, createStatus)
+            }
             return result
         })
     }

@@ -277,6 +277,44 @@ GROUP BY client
 ORDER BY with_events DESC
 ```
 
+### Follow-up creation
+
+Each routed OAuth `create_event` call reports `mcp.create_event.completed` with the same identity fields as `mcp.get_agenda.completed`. Use `outcome = 'created'` (HTTP 201) to count new events. A successful idempotent retry (`replayed`, HTTP 200) returns the existing event. An unexpected success status is `unknown`. Tool errors and unusable results are `failed` and carry only identity and outcome. A failed response does not establish whether the server committed the write.
+
+Two independent signals help distinguish follow-ups from meetings or a batch of guest-free entries.
+
+- `follow_up_origin` is the caller's optional self-report via `followUpOrigin`. Use `agent_initiated` when the agent chose to schedule a follow-up without being asked and `user_requested` for an explicit request. Omission produces `unspecified`, including older clients and ordinary events. The server cannot see the prompt. It strips this field before calling the toolkit.
+- `linked_follow_up` requires a future start, zero attendees, no invitations, a nonblank metadata `purpose` and at least one nonblank `thread_id` or `message_id` string. Camel-case links also work. `has_purpose`, `has_thread_id` and `has_message_id` record presence only. A link can be missing or incorrect. Purpose text is never analyzed.
+
+Successful calls also include `attendee_count`, `send_invites`, `recurring`, `all_day` and `lead_time_bucket`. Lead time uses the saved UTC start and creation instants. Buckets are `started`, `under_1h`, `1h_to_1d`, `1d_to_7d`, `7d_or_more` and `unknown`. No calendar text, metadata values, addresses, event IDs, thread IDs, message IDs, idempotency keys, exact schedule times or error details go to PostHog.
+
+For Claude, count both events and organizations so a single bulk import is visible. Keep unclassified linked events separate. Restrict the window to time after deployment.
+
+```sql
+SELECT properties.follow_up_origin AS origin,
+       count() AS new_events,
+       countIf(properties.linked_follow_up = true) AS linked_reviews,
+       uniqExactIf(properties.organization_id, properties.linked_follow_up = true) AS linked_orgs
+FROM events
+WHERE event = 'mcp.create_event.completed'
+  AND timestamp >= now() - INTERVAL 7 DAY
+  AND properties.outcome = 'created'
+  AND properties.mcp_user_agent = 'Claude-User'
+  AND properties.organization_id IS NOT NULL
+  AND properties.organization_id NOT IN (
+      SELECT arrayJoin([toString(properties.organization_id), toString(properties.latest_organization_id),
+                        toString(properties.initial_organization_id)])
+      FROM persons WHERE properties.email ILIKE '%@agentmail.cc'
+  )
+GROUP BY origin
+```
+
+`mcp.follow_up.thread_revisited` records the first successful first-page `get_thread` before the scheduled start and the first at or after it (`timing` of `before_start` or `at_or_after_start`). It carries the original `follow_up_origin` and normal OAuth identity fields. Matching uses a process-local keyed digest of organization, user, client user-agent, inbox and thread. The digest never leaves the process.
+
+Treat these reads as supporting evidence only. The latest new linked review with a thread ID replaces the previous match for that thread. Each replica matches up to 10,000 entries for 14 days from creation. Restarts, other replicas, later edits or deletions and ordinary thread reads make this unsuitable for measuring completion rates.
+
+### PostHog configuration
+
 - `POSTHOG_API_KEY`: the PostHog project token (the public one the console uses). Unset, nothing is sent.
 - `POSTHOG_HOST` (default `https://us.i.posthog.com`).
 
