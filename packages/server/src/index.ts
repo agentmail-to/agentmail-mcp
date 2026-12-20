@@ -1144,6 +1144,13 @@ const MISSING_INBOX_HINT =
 
 type ToolResult = Awaited<ReturnType<typeof staticToolkit.invoke>>
 
+function structuredToolResult<T extends Record<string, unknown>>(structuredContent: T) {
+    return {
+        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
+        structuredContent,
+    }
+}
+
 function withInboxHint(name: string, args: Record<string, unknown>, result: ToolResult): ToolResult {
     if (result.isError) {
         const [first] = result.content
@@ -1257,12 +1264,7 @@ const runGetThread = async (
             isError: true,
         }
     }
-    const structuredContent = parsed.data
-    return {
-        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
-        structuredContent,
-        isError: false,
-    }
+    return { ...structuredToolResult(parsed.data), isError: false }
 }
 
 // Sent in the initialize result. Clients (Claude, ChatGPT, Cursor) add it to the model's context
@@ -1620,11 +1622,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                         name: m.organization.name,
                         selected: m.organization.id === selected,
                     }))
-                    const structuredContent = { organizations }
-                    return {
-                        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
-                        structuredContent,
-                    }
+                    return structuredToolResult({ organizations })
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error)
                     console.error('[mcp] tool list_organizations failed:', error)
@@ -1709,14 +1707,10 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     if (!auth.clerkOrgId) {
                         await setStoredMcpOrgId(auth.clerkUserId, match.organization.id)
                     }
-                    const structuredContent = {
+                    return structuredToolResult({
                         organizationId: match.organization.id,
                         organizationName: match.organization.name,
-                    }
-                    return {
-                        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
-                        structuredContent,
-                    }
+                    })
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error)
                     console.error('[mcp] tool select_organization failed:', error)
@@ -1794,10 +1788,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                         more_inboxes: structuredContent.moreInboxes,
                         has_user_email: Boolean(userEmail),
                     })
-                    return {
-                        content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
-                        structuredContent,
-                    }
+                    return structuredToolResult(structuredContent)
                 } catch (error) {
                     captureGetStarted({ outcome: 'failed' })
                     return toolFailure('get_started', error)
