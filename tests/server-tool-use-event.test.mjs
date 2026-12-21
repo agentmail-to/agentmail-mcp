@@ -175,3 +175,117 @@ test('get_agenda reports every routed OAuth result without leaking calendar data
         completed({ outcome: 'empty', event_count: 0, has_more: false }),
     ])
 })
+
+test('create_event separates new OAuth writes from retries, errors and API keys without sending private fields', async (t) => {
+    t.mock.method(clerkClient.users, 'getOrganizationMembershipList', async () => ({
+        data: [{ organization: { id: 'org_reviews', name: 'Reviews', publicMetadata: { internalOrgId: 'internal_reviews' } } }],
+    }))
+    const captured = []
+    const bodies = []
+    const inbox = 'private@example.com'
+    const thread = 'private-thread'
+    const created = '2030-01-01T12:00:00Z'
+    t.mock.method(Date, 'now', () => Date.parse(created))
+    const metadata = { purpose: 'Private purpose', thread_id: thread, message_id: 'private-message', secret: 'private value' }
+    const event = {
+        event_id: '0f0e5d4c-1b2a-4c3d-8e9f-a0b1c2d3e4f5',
+        title: 'Private title',
+        kind: 'single',
+        status: 'confirmed',
+        all_day: false,
+        start: '2030-01-04T12:00:00',
+        end: '2030-01-04T12:15:00',
+        timezone: 'Etc/UTC',
+        start_at: '2030-01-04T12:00:00Z',
+        end_at: '2030-01-04T12:15:00Z',
+        attendee_count: 0,
+        source: 'api',
+        created_at: created,
+        updated_at: created,
+        metadata,
+    }
+    let response
+    let failAnalytics = false
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        if (String(url) === 'https://posthog.example.test/i/v0/e/') {
+            captured.push(JSON.parse(init.body))
+            if (failAnalytics) throw new Error('PostHog unavailable')
+            return new Response(null, { status: 200 })
+        }
+        if (String(url).includes('/threads/')) {
+            return Response.json({
+                inbox_id: inbox, thread_id: thread, labels: [], timestamp: created, senders: [], recipients: [],
+                last_message_id: 'private-message', message_count: 0, size: 1, updated_at: created, created_at: created,
+                messages: [], count: 0,
+            })
+        }
+        bodies.push(JSON.parse(init.body))
+        return response
+    })
+    const connect = async (auth) => {
+        const [ct, st] = InMemoryTransport.createLinkedPair()
+        const server = createMcpServer(auth)
+        const client = new Client({ name: 'review-test', version: '1.0.0' })
+        t.after(async () => {
+            await client.close()
+            await server.close()
+        })
+        await server.connect(st)
+        await client.connect(ct)
+        await client.listTools()
+        return client
+    }
+    const client = await connect({ kind: 'clerk', clerkUserId: 'user_reviews', userAgent: 'Claude-User' })
+    const args = {
+        inboxId: inbox, title: event.title, start: event.start, end: event.end, attendees: [], sendInvites: false,
+        clientId: 'private-client-id', metadata, followUpOrigin: 'agent_initiated',
+    }
+    const call = async (status, saved, overrides = {}, caller = client) => {
+        response = Response.json(saved ? { event: saved } : { message: 'Private error' }, { status })
+        return caller.callTool({ name: 'create_event', arguments: { ...args, ...overrides } })
+    }
+    const first = await call(201, event)
+    assert.equal(first.isError, false, first.content[0].text)
+    assert.deepEqual(first.structuredContent.event.metadata, metadata)
+    assert.equal(first.structuredContent.event.title, event.title)
+    assert.deepEqual(bodies[0].metadata, metadata)
+    assert.doesNotMatch(JSON.stringify(bodies[0]), /followUpOrigin|follow_up_origin|agent_initiated/)
+    assert.deepEqual((await call(200, event)).structuredContent, first.structuredContent)
+    assert.equal((await call(403)).isError, true)
+    const guest = { email: 'private-guest@example.com' }
+    assert.equal((await call(201, { ...event, attendee_count: 1, metadata: undefined }, {
+        attendees: [guest], sendInvites: true, metadata: undefined, followUpOrigin: undefined, clientId: undefined,
+    })).isError, false)
+    const read = (extra) => client.callTool({ name: 'get_thread', arguments: { inboxId: inbox, threadId: thread, ...extra } })
+    await read({ pageToken: 'continuation' })
+    assert.equal((await read()).isError, false)
+    await read()
+    await call(201, event, {}, await connect({ kind: 'apiKey', apiKey: 'am_test' }))
+    await read()
+    failAnalytics = true
+    assert.equal((await call(201, event, { followUpOrigin: 'user_requested' })).isError, false)
+
+    const identity = { organization_id: 'internal_reviews', clerk_organization_id: 'org_reviews', mcp_user_agent: 'Claude-User' }
+    const report = (event, properties) => ({
+        api_key: 'phc_test', distinct_id: 'user_reviews', event, properties: { ...identity, ...properties },
+    })
+    const complete = (properties) => report('mcp.create_event.completed', properties)
+    const review = {
+        outcome: 'created', follow_up_origin: 'agent_initiated', linked_follow_up: true, has_purpose: true,
+        has_thread_id: true, has_message_id: true, attendee_count: 0, send_invites: false,
+        lead_time_bucket: '1d_to_7d', all_day: false, recurring: false,
+    }
+    assert.deepEqual(captured, [
+        report('mcp.tool.used', { tool: 'create_event' }),
+        complete(review),
+        complete({ ...review, outcome: 'replayed' }),
+        complete({ outcome: 'failed' }),
+        complete({
+            ...review, follow_up_origin: 'unspecified', linked_follow_up: false, has_thread_id: false,
+            has_message_id: false, has_purpose: false, attendee_count: 1, send_invites: true,
+        }),
+        report('mcp.tool.used', { tool: 'get_thread' }),
+        report('mcp.follow_up.thread_revisited', { follow_up_origin: 'agent_initiated', timing: 'before_start' }),
+        complete({ ...review, follow_up_origin: 'user_requested' }),
+    ])
+})
