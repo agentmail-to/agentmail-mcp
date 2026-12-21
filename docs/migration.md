@@ -9,3 +9,7 @@ Old human-facing pages redirect to the canonical documentation. Old MCP protocol
 The historical repositories `agentmail-manufact-mcp` and `agentmail-smithery-mcp` are retained for links and audit history. They are not maintained implementations after cutover.
 
 See `migration-surfaces.yaml` for controlled and third-party status. Immutable commits, forks, mirrors, and caches are recorded rather than erased.
+
+## Labs membership
+
+Remove `join_labs` from MCP workflows and any bridge `--tools` list. Use `get_labs` to check availability and membership. An organization admin can join or leave Labs in the [AgentMail console](https://console.agentmail.to/dashboard/labs).

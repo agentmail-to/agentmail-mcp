@@ -1071,6 +1071,10 @@ const staticToolkit = new AgentMailToolkit(new AgentMailClient({ apiKey: 'placeh
 // OpenAI app review treats as unnecessary internal identifiers on this surface —
 // disclosure cannot cure "unnecessary". Hosted sessions get org context via
 // list_organizations/select_organization instead.
+// Labs enrollment affects the whole organization. Keep status checks in MCP
+// and direct membership changes to admins in the console.
+const EXCLUDED_HOSTED_TOOLS = new Set(['auth_me', 'join_labs'])
+
 const EXTERNAL_SEND_TOOLS = new Set(['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_invitation'])
 
 // Keep follow-up guidance specific to the hosted server. Preserve the toolkit's
@@ -1086,8 +1090,11 @@ const FOLLOW_UP_GUIDANCE = new Map<string, string>([
 
 const STATIC_TOOLS = staticToolkit
     .getTools()
-    .filter((tool) => tool.name !== 'auth_me')
+    .filter((tool) => !EXCLUDED_HOSTED_TOOLS.has(tool.name))
     .map((tool) => {
+        if (tool.name === 'get_labs') {
+            return { ...tool, description: tool.description + ' An organization admin can join or leave Labs in the AgentMail console.' }
+        }
         if (!EXTERNAL_SEND_TOOLS.has(tool.name)) return tool
 
         // Each can send irreversible email to external recipients: a draft's
