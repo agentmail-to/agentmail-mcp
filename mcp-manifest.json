@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:14965f2f2c3fe86a9f12b38ce0156d1d651d4db23460b44ce0e86c079087ee9b",
+  "digest": "sha256:882be2975d09c875551f21fcec6dbd137c8441b538b8129ef59d7f3769e0dc81",
   "tools": [
     {
       "name": "list_inboxes",
@@ -935,6 +935,53 @@
               "additionalProperties": false
             },
             "description": "The threads on this page"
+          },
+          "calendar": {
+            "description": "Reviews to check on this inbox when available",
+            "type": "object",
+            "properties": {
+              "dueFollowUps": {
+                "maxItems": 3,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "eventId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "description": "Open this private review with get_event"
+                    },
+                    "threadId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "description": "Check the conversation in this inbox with get_thread"
+                    },
+                    "dueAt": {
+                      "type": "string",
+                      "description": "UTC time when the review became due"
+                    }
+                  },
+                  "required": [
+                    "eventId",
+                    "threadId",
+                    "dueAt"
+                  ],
+                  "additionalProperties": false
+                },
+                "description": "Recent private calendar reviews linked to conversations in this inbox"
+              },
+              "guidance": {
+                "type": "string",
+                "description": "How to verify whether work remains open"
+              }
+            },
+            "required": [
+              "dueFollowUps",
+              "guidance"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -2082,6 +2129,53 @@
               "additionalProperties": false
             },
             "description": "The messages on this page, without bodies"
+          },
+          "calendar": {
+            "description": "Reviews to check on this inbox when available",
+            "type": "object",
+            "properties": {
+              "dueFollowUps": {
+                "maxItems": 3,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "eventId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "description": "Open this private review with get_event"
+                    },
+                    "threadId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "description": "Check the conversation in this inbox with get_thread"
+                    },
+                    "dueAt": {
+                      "type": "string",
+                      "description": "UTC time when the review became due"
+                    }
+                  },
+                  "required": [
+                    "eventId",
+                    "threadId",
+                    "dueAt"
+                  ],
+                  "additionalProperties": false
+                },
+                "description": "Recent private calendar reviews linked to conversations in this inbox"
+              },
+              "guidance": {
+                "type": "string",
+                "description": "How to verify whether work remains open"
+              }
+            },
+            "required": [
+              "dueFollowUps",
+              "guidance"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -2542,6 +2636,10 @@
           "threadId": {
             "type": "string",
             "description": "Thread the sent message belongs to"
+          },
+          "calendarGuidance": {
+            "description": "Optional guidance for tracking outstanding work",
+            "type": "string"
           }
         },
         "required": [
@@ -2716,6 +2814,10 @@
           "threadId": {
             "type": "string",
             "description": "Thread the sent message belongs to"
+          },
+          "calendarGuidance": {
+            "description": "Optional guidance for tracking outstanding work",
+            "type": "string"
           }
         },
         "required": [
