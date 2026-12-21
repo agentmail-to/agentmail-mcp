@@ -247,3 +247,43 @@ test('an unpinned user can select an organization and rediscover the catalog', a
     assert.match(selected.content[1].text, /Refresh/)
     assert.ok((await discover()).names.includes('get_message'))
 })
+
+test('discovery distinguishes missing membership from a temporary Clerk failure', async (t) => {
+    const { EventEmitter } = await import('node:events')
+    const { filterToolDiscovery } = await import('../packages/server/build/index.js')
+    const { clerkClient } = await import(new URL('../packages/server/node_modules/@clerk/express/dist/index.mjs', import.meta.url))
+    const { users } = clerkClient
+    const original = users.getOrganizationMembershipList
+    t.after(() => { users.getOrganizationMembershipList = original })
+
+    const discover = async (user, org) => {
+        const req = {
+            body: { id: 27, method: 'tools/list' },
+            authSource: { kind: 'clerk', clerkUserId: user, clerkOrgId: org },
+        }
+        const res = new EventEmitter()
+        res.status = code => { res.statusCode = code; return res }
+        res.json = body => { res.body = body }
+        await filterToolDiscovery(req, res, () => assert.fail('must not serve the full catalog'))
+        assert.equal(res.body.id, 27)
+        assert.equal(res.body.result, undefined)
+        return [res.statusCode, res.body.error.message]
+    }
+
+    users.getOrganizationMembershipList = async () => ({ data: [] })
+    const [setupStatus, setup] = await discover('user_setup')
+    assert.equal(setupStatus, 200)
+    assert.match(setup, /console\.agentmail\.to.*finish setup/)
+
+    await member('user_removed')
+    const [lostStatus, lost] = await discover('user_removed', 'org_removed')
+    assert.equal(lostStatus, 200)
+    assert.match(lost, /Reconnect and choose another organization/)
+    assert.doesNotMatch(lost, /org_removed|user_removed/)
+
+    users.getOrganizationMembershipList = async () => { throw new Error('private upstream detail') }
+    const [status, message] = await discover('user_outage')
+    assert.equal(status, 503)
+    assert.match(message, /Retry shortly/)
+    assert.doesNotMatch(message, /private upstream/)
+})

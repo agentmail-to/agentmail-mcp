@@ -214,14 +214,18 @@ code, is the constraint.
 Deploy the API change that adds `permissions` to `GET /v0/auth/me` in both regions before
 deploying this server. Each `tools/list` reads the effective grants using the API key or the
 same regional console JWT as a tool call. A failed lookup or a response without the permission
-list returns an error. A rejected credential gets no API tools. OAuth users can still list and
+list returns an error. Missing memberships or a lost organization require setup or reconnection
+and return an actionable JSON-RPC error. A rejected credential gets no API tools. OAuth users can still list and
 select organizations when they need to choose one or have no usable access profile.
 
 `tool-permissions.ts` maps each API tool to its minimum grant. Add a mapping with each new
 tool. The manifest lists the complete catalog. The API checks permissions, resource scope,
 feature availability and argument-specific requirements on every invocation, including direct
 calls made without discovery. For example, creating a scheduled draft also needs `draft_send`.
-Discovery adds no permission lookup to tool calls, pings or initialization.
+Discovery adds no permission lookup to tool calls, pings or initialization. Budget one regional
+identity request per authenticated list plus OAuth credential resolution. Monitor discovery
+latency, API throttling and Clerk load during rollout. The server does not cache grants across
+requests because access profiles and the selected organization can change independently of a token.
 
 ## Protocol fast path
 
