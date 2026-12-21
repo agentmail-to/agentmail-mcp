@@ -28,6 +28,7 @@ globalThis.fetch = async (input) => {
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
 process.env.CONSOLE_JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' })
 // The Clerk SDK refuses to call without a secret key; the stand-in above answers, so any value does.
+process.env.CLERK_PUBLISHABLE_KEY = 'pk_test_contract'
 process.env.CLERK_SECRET_KEY = 'sk_test_member_access'
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://api.example.test'
@@ -174,4 +175,75 @@ test('profiles and narrowing match the console', async () => {
     assert.equal(connectionProfile(profiles, undefined)?.id, 'asg_ok')
     assert.equal(connectionProfile(profiles, 'cus_ok')?.id, 'cus_ok')
     assert.equal(connectionProfile(profiles, 'full'), undefined)
+})
+
+test('OAuth discovery uses the selected profile and the API effective grants', async (t) => {
+    const { EventEmitter } = await import('node:events')
+    const { filterToolDiscovery, toolsListJsonFor, loadProtocolSnapshot } = await import('../packages/server/build/index.js')
+    const user = 'user_discovery'
+    const org = await member(user, {
+        privateMetadata: {
+            custom_profiles: { cus_read: readOnly('full') },
+            oauth_client_profiles: { [CLIENT]: 'cus_read' },
+        },
+    })
+    let access
+    const original = globalThis.fetch
+    t.after(() => { globalThis.fetch = original })
+    globalThis.fetch = async (input, init) => {
+        if (String(input) !== 'https://api.example.test/v0/auth/me?include_permissions=true') return original(input, init)
+        access = claims(init.headers.Authorization.slice(7)).access
+        return json({ permissions: ['message_read'] })
+    }
+    const discover = async (clerkUserId, clerkOrgId) => {
+        const req = { body: { method: 'tools/list' }, authSource: { kind: 'clerk', clerkUserId, clerkOrgId, clerkClientId: CLIENT, getStarted: true } }
+        await filterToolDiscovery(req, new EventEmitter(), () => {})
+        return JSON.parse(toolsListJsonFor(await loadProtocolSnapshot(), req.authSource)).tools.map(t => t.name)
+    }
+    const tools = await discover(user, org)
+    assert.deepEqual(access.permissions, { inbox_read: true, message_read: true })
+    assert.ok(tools.includes('list_organizations') && tools.includes('get_message'))
+    assert.ok(!tools.includes('get_started') && !tools.includes('send_message') && !tools.includes('list_inboxes'))
+
+    const restricted = await member('user_no_profile', { permissions: ['org:access:restricted'] })
+    assert.deepEqual(await discover('user_no_profile', restricted), ['list_organizations', 'select_organization'])
+})
+
+test('an unpinned user can select an organization and rediscover the catalog', async (t) => {
+    const { EventEmitter } = await import('node:events')
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+    const { createMcpServer, filterToolDiscovery } = await import('../packages/server/build/index.js')
+    const { clerkClient } = await import(new URL('../packages/server/node_modules/@clerk/express/dist/index.mjs', import.meta.url))
+    const clerkUserId = 'user_multiple'
+    const memberships = ['org_a', 'org_b'].map(id => ({
+        organization: { id, name: id, publicMetadata: { internalOrgId: 'internal_' + id } },
+    }))
+    await listUserOrgMemberships(clerkUserId, { listMemberships: async () => ({ data: memberships }) })
+    const { users } = clerkClient
+    const original = { getUser: users.getUser, updateUserMetadata: users.updateUserMetadata }
+    const originalFetch = globalThis.fetch
+    t.after(() => { Object.assign(users, original); globalThis.fetch = originalFetch })
+    let privateMetadata = {}
+    users.getUser = async () => ({ privateMetadata })
+    users.updateUserMetadata = async (_, update) => { privateMetadata = update.privateMetadata }
+    globalThis.fetch = async () => json({ permissions: ['message_read'] })
+    const authSource = { kind: 'clerk', clerkUserId }
+    const discover = async () => {
+        const req = { body: { method: 'tools/list' }, authSource }
+        await filterToolDiscovery(req, new EventEmitter(), () => {})
+        const server = createMcpServer(req.authSource)
+        const client = new Client({ name: 'discovery', version: '1' })
+        const [a, b] = InMemoryTransport.createLinkedPair()
+        t.after(async () => { await client.close(); await server.close() })
+        await server.connect(b)
+        await client.connect(a)
+        const { tools } = await client.listTools()
+        return { names: tools.map(tool => tool.name), client }
+    }
+    const { names, client } = await discover()
+    assert.deepEqual(names, ['list_organizations', 'select_organization'])
+    const selected = await client.callTool({ name: 'select_organization', arguments: { organization: 'org_b' } })
+    assert.equal(selected.structuredContent.organizationId, 'org_b')
+    assert.match(selected.content[1].text, /Refresh/)
+    assert.ok((await discover()).names.includes('get_message'))
 })

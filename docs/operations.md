@@ -54,13 +54,11 @@ SDK v2 publishes tool schemas as JSON Schema draft 2020-12 (v1 published
 draft-07) and no longer adds `execution: { taskSupport: "forbidden" }` to every
 tool. Field names and types are unchanged.
 
-2026-07-28 results carry cache fields. `tools/list` sends `ttlMs: 300000`,
-`cacheScope: "public"` (`TOOLS_LIST_CACHE_HINT`): the list is the same for every
-caller and changes only with a deploy, so for up to five minutes after a deploy
-that changes a tool a client may still offer the previous list. Tool calls are
-never cached. Every other cacheable result keeps the SDK defaults (`ttlMs: 0`,
-`cacheScope: "private"`), and 2025-era responses carry no cache fields. Without
-the hint ChatGPT re-fetched `tools/list` about 80k times a day.
+2026-07-28 clients can cache `tools/list` privately for five minutes, except for OAuth tokens
+without a pinned organization. Those get a zero TTL so a new selection can take effect on the
+next discovery request. Clients without a refresh action may need to reconnect. Permission changes
+can take that long to appear after the API reports them. Legacy responses have no cache hints.
+Tool calls are never cached.
 
 `tools.listChanged` is `false` in both eras. A server built per request never
 sends `notifications/tools/list_changed`, and the cache hint above already covers
@@ -211,18 +209,26 @@ that separates "our code is slow" from "the host is withholding CPU". Sustained
 steal above 50% logs `[cpu] steal pressure` and means the machine size, not the
 code, is the constraint.
 
+## Permission-aware discovery
+
+Deploy the API support for `GET /v0/auth/me?include_permissions=true` in both regions before
+deploying this server. Each `tools/list` reads the effective grants using the API key or the
+same regional console JWT as a tool call. A failed lookup or a response without the permission
+list returns an error. A rejected credential gets no API tools. OAuth users can still list and
+select organizations when they need to choose one or have no usable access profile.
+
+`tool-permissions.ts` maps each API tool to its minimum grant. Add a mapping with each new
+tool. The manifest lists the complete catalog. The API checks permissions, resource scope,
+feature availability and argument-specific requirements on every invocation, including direct
+calls made without discovery. For example, creating a scheduled draft also needs `draft_send`.
+Discovery adds no permission lookup to tool calls, pings or initialization.
+
 ## Protocol fast path
 
-`initialize`, `notifications/initialized`, and `tools/list` are 93% of
-non-ping traffic and have constant answers on this server (the same tools are
-registered for every request). They are answered after authentication from a
-snapshot taken once by sending those requests through the full SDK handler and
-keeping the raw JSON-RPC results, so the cached bytes are what the full path
-produces. Only the request id and the negotiated protocol version vary per
-request. The fast path serves 2025-era requests only: anything carrying a
-2026-07-28 envelope or header goes to the SDK. Measured CPU
-per request: initialize 0.80 → 0.14 ms, initialized 0.71 → 0.13 ms,
-tools/list 2.35 → 0.33 ms.
+For 2025-era requests the server snapshots the SDK's initialization response and serialized
+tool definitions at startup. After resolving the caller's permissions it assembles the list
+from those definitions in order. Requests with a 2026-07-28 envelope or header go to the SDK
+with the same filter. No caller's permission set is stored in the shared snapshot.
 
 A body the SDK's strict schemas would reject (extra keys, a missing
 `clientInfo.version`, an unsupported `mcp-protocol-version` header) falls
