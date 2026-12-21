@@ -30,22 +30,6 @@ const coreTools = [
   'update_draft',
   'send_draft',
   'delete_draft',
-  // agent_verify is in the hosted catalog on purpose. An agent that signed up
-  // through /v0/agent/sign-up authenticates here with the key that call returned,
-  // and the API now answers its plan-cap errors with "ask your human for the code
-  // and call /v0/agent/verify" — a remedy it cannot perform without this tool. It
-  // takes an OTP code and returns { verified }, so the identifier concern that
-  // keeps auth_me out does not apply.
-  'agent_verify',
-  // agent_attach_human (agentmail-toolkit 0.9.0) is the step before agent_verify
-  // for an agent that signed up without a human_email: until a human is
-  // attached its inbox can receive but not send, and there is no code to verify.
-  'agent_attach_human',
-  // get_labs and join_labs (agentmail-toolkit 0.13.0) are the public Labs API.
-  // join_labs stays on both auth paths: on OAuth (a console JWT) the API itself
-  // refuses the join with unrestricted_key_required (see apiKeyOnlyTools below).
-  'get_labs',
-  'join_labs',
   // Agent Drive (agentmail-toolkit 0.15.0, AgentMail Labs). upload_file runs the
   // API's create, PUT and complete in one call, since a model can't make the PUT;
   // on OAuth (a console JWT) it works like any other caller with file_create.

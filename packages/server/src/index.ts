@@ -1071,6 +1071,9 @@ const staticToolkit = new AgentMailToolkit(new AgentMailClient({ apiKey: 'placeh
 // OpenAI app review treats as unnecessary internal identifiers on this surface —
 // disclosure cannot cure "unnecessary". Hosted sessions get org context via
 // list_organizations/select_organization instead.
+// Agent verification and Labs membership stay in the API and toolkit.
+const EXCLUDED_HOSTED_TOOLS = new Set(['auth_me', 'agent_attach_human', 'agent_verify', 'get_labs', 'join_labs'])
+
 const EXTERNAL_SEND_TOOLS = new Set(['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_invitation'])
 
 // Keep follow-up guidance specific to the hosted server. Preserve the toolkit's
@@ -1086,7 +1089,7 @@ const FOLLOW_UP_GUIDANCE = new Map<string, string>([
 
 const STATIC_TOOLS = staticToolkit
     .getTools()
-    .filter((tool) => tool.name !== 'auth_me')
+    .filter((tool) => !EXCLUDED_HOSTED_TOOLS.has(tool.name))
     .map((tool) => {
         if (!EXTERNAL_SEND_TOOLS.has(tool.name)) return tool
 

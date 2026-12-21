@@ -9,3 +9,16 @@ Old human-facing pages redirect to the canonical documentation. Old MCP protocol
 The historical repositories `agentmail-manufact-mcp` and `agentmail-smithery-mcp` are retained for links and audit history. They are not maintained implementations after cutover.
 
 See `migration-surfaces.yaml` for controlled and third-party status. Immutable commits, forks, mirrors, and caches are recorded rather than erased.
+
+## Agent verification and Labs
+
+Remove these four tools from MCP workflows and any bridge `--tools` filters. Clients that call them directly will get a tool-not-found error.
+
+| Removed tool | REST API replacement |
+| --- | --- |
+| `agent_attach_human` | `POST /v0/agent/human` |
+| `agent_verify` | `POST /v0/agent/verify` |
+| `get_labs` | `GET /v0/organizations/labs` |
+| `join_labs` | `POST /v0/organizations/labs` |
+
+Organization admins can also manage membership in the [AgentMail console](https://console.agentmail.to/dashboard/labs).
