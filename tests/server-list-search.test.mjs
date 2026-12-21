@@ -69,9 +69,15 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(calls.at(-1).href, url.href)
         }
         assert.equal(calls.length, 12)
+        const defaults = await call('list_messages', {
+            inboxId, q: 'invoice', labels: [], from: [], includeSpam: false, includeBlocked: false,
+        })
+        assert.deepEqual(defaults.structuredContent.messages[0].highlights, highlights)
+        assert.deepEqual([...calls.at(-1).searchParams.keys()].sort(), ['limit', 'q'])
         for (const [name, args] of [
             ['list_messages', { inboxId, labels: ['sent'] }],
             ['list_threads', { inboxId, includeTrash: true }],
+            ['list_messages', { inboxId, ascending: false }],
             ['list_apps', { pageToken: 'next' }],
             ['list_apps', { category: 'search' }],
             ['list_apps', { limit: 51 }],
@@ -81,6 +87,6 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             const result = await call(name, { q: 'invoice', ...args })
             assert.equal(result.isError, true, JSON.stringify(result))
         }
-        assert.equal(calls.length, 12, 'invalid combinations never reach the API')
+        assert.equal(calls.length, 13, 'invalid combinations never reach the API')
     })
 }

@@ -58,6 +58,15 @@ export function listSearchSchema(tool: Tool, search?: Tool): Tool {
 // Reject incompatible filters before that can silently broaden a search.
 export function searchArgumentError(search: Tool, args: Record<string, unknown>) {
     if (typeof args.q === 'string' && !args.q.trim()) return 'Provide a non-empty q to search or omit q to list.'
-    const incompatible = Object.keys(args).filter((key) => !Object.hasOwn(search.inputSchema, key))
+    const incompatible = Object.keys(args).filter((key) => {
+        const value = args[key]
+        if (Object.hasOwn(search.inputSchema, key) || value === undefined) return false
+        // Some clients populate every optional list filter. Empty filters and
+        // disabled inclusion flags already match the search behavior. An
+        // explicit sort order, even ascending=false, conflicts with relevance.
+        if (Array.isArray(value) && value.length === 0) return false
+        if (key.startsWith('include') && value === false) return false
+        return true
+    })
     if (incompatible.length) return `Remove ${incompatible.join(', ')} to search, or omit q to use these list options.`
 }
