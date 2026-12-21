@@ -1405,7 +1405,7 @@ async function discoveryTools(auth: AuthSource, signal: AbortSignal): Promise<Se
         throw error
     }
     const base = apiEndpointFor(credential.region)?.http ?? AGENTMAIL_API_BASE
-    const response = await fetch(`${base}/v0/auth/me?include_permissions=true`, {
+    const response = await fetch(`${base}/v0/auth/me`, {
         headers: { Authorization: `Bearer ${credential.bearer}`, ...relayHeaders(auth.userAgent) },
         signal,
         redirect: 'error',

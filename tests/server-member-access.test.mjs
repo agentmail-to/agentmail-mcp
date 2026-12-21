@@ -191,7 +191,7 @@ test('OAuth discovery uses the selected profile and the API effective grants', a
     const original = globalThis.fetch
     t.after(() => { globalThis.fetch = original })
     globalThis.fetch = async (input, init) => {
-        if (String(input) !== 'https://api.example.test/v0/auth/me?include_permissions=true') return original(input, init)
+        if (String(input) !== 'https://api.example.test/v0/auth/me') return original(input, init)
         access = claims(init.headers.Authorization.slice(7)).access
         return json({ permissions: ['message_read'] })
     }

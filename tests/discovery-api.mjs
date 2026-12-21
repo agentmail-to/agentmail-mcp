@@ -7,7 +7,7 @@ const realFetch = globalThis.fetch
 globalThis.fetch = async (input, init) => {
     const url = new URL(input.url ?? input)
     if (url.hostname === '127.0.0.1') return realFetch(input, init)
-    if (url.pathname !== '/v0/auth/me' || url.search !== '?include_permissions=true') return Response.json({}, { status: 403 })
+    if (url.pathname !== '/v0/auth/me' || url.search !== '') return Response.json({}, { status: 403 })
     const bearer = new Headers(init.headers).get('authorization')
     if (bearer === 'Bearer am_dummy') return Response.json({ permissions: [...new Set(Object.values(toolPermissions))] })
     if (bearer === 'Bearer am_read' && url.hostname === 'us.example.test') return Response.json({ permissions: ['message_read'] })

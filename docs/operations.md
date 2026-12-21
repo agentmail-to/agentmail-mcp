@@ -211,7 +211,7 @@ code, is the constraint.
 
 ## Permission-aware discovery
 
-Deploy the API support for `GET /v0/auth/me?include_permissions=true` in both regions before
+Deploy the API change that adds `permissions` to `GET /v0/auth/me` in both regions before
 deploying this server. Each `tools/list` reads the effective grants using the API key or the
 same regional console JWT as a tool call. A failed lookup or a response without the permission
 list returns an error. A rejected credential gets no API tools. OAuth users can still list and
