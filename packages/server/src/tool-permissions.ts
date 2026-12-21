@@ -27,11 +27,6 @@ export const toolPermissions = {
     send_draft: 'draft_send',
     delete_draft: 'draft_delete',
 
-    upload_file: 'file_create',
-    list_files: 'file_read',
-    get_file: 'file_read',
-    delete_file: 'file_delete',
-
     get_agenda: 'calendar_event_read',
     get_event: 'calendar_event_read',
     create_event: 'calendar_event_create',

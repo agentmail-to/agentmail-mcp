@@ -28,13 +28,6 @@ const coreTools = [
   'update_draft',
   'send_draft',
   'delete_draft',
-  // Agent Drive (agentmail-toolkit 0.15.0, AgentMail Labs). upload_file runs the
-  // API's create, PUT and complete in one call, since a model can't make the PUT;
-  // on OAuth (a console JWT) it works like any other caller with file_create.
-  'upload_file',
-  'list_files',
-  'get_file',
-  'delete_file',
   // Calendar (agentmail-toolkit 0.16.0), out of Labs for every US production
   // organization since Oct 19 2026. On OAuth (a console JWT) the calendar
   // routes run behind the same authorizer as mail, and the calendar

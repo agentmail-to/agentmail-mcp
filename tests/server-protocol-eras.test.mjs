@@ -81,6 +81,19 @@ test('a 2025-era client still negotiates the legacy era and works', async (t) =>
     assert.ok(tools.length > 30)
 })
 
+test('removed Drive tools cannot be discovered or called by cached name in either protocol era', async (t) => {
+    for (const mode of ['legacy', { pin: '2026-07-28' }]) {
+        const client = await connect(t, mode)
+        const { tools } = await client.listTools()
+        const names = new Set(tools.map((tool) => tool.name))
+        assert.ok(names.has('get_attachment'))
+        for (const name of ['upload_file', 'list_files', 'get_file', 'delete_file']) {
+            assert.ok(!names.has(name))
+            await assert.rejects(client.callTool({ name, arguments: {} }), new RegExp(`Tool ${name} not found`))
+        }
+    }
+})
+
 /** The JSON-RPC message in a response, whether sent as JSON or as a one-event SSE stream. */
 async function messageOf(res) {
     const text = await res.text()
