@@ -13,12 +13,10 @@ const coreTools = [
   'update_inbox',
   'delete_inbox',
   'list_threads',
-  'search_threads',
   'get_thread',
   'update_thread',
   'delete_thread',
   'list_messages',
-  'search_messages',
   'get_attachment',
   'send_message',
   'reply_to_message',
@@ -59,7 +57,6 @@ const coreTools = [
   // (list_providers, search_providers, get_provider, connect_provider) to
   // the app tools outright, with no aliases.
   'list_apps',
-  'search_apps',
   'get_app',
   'list_accounts',
   'connect_app',
@@ -68,7 +65,6 @@ const coreTools = [
   // registered with AgentID, where connect_app 404s.
   'authorize_inbox',
   'get_message',
-  'search_inboxes',
   'list_list_entries',
   'get_list_entry',
   'create_list_entry',
