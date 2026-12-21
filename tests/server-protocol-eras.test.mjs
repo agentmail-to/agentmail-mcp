@@ -180,8 +180,8 @@ test('each tools/list uses only the current credential across regions and both p
     for (const legacy of [true, false]) {
         const names = async (key) => (await list(key, legacy)).result.tools.map((tool) => tool.name)
         assert.deepEqual(await names('am_read'), [
-            'list_threads', 'search_threads', 'get_thread', 'get_attachment',
-            'list_messages', 'search_messages', 'get_message',
+            'list_threads', 'get_thread', 'get_attachment',
+            'list_messages', 'get_message',
         ])
         assert.deepEqual(await names('am_eu_send'), ['send_message', 'reply_to_message', 'forward_message'])
         assert.deepEqual(await names('am_empty'), [])

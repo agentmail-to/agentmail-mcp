@@ -45,7 +45,7 @@ test('an OAuth user\'s tool calls are reported once a day per tool, and API-key 
             await server.connect(serverTransport)
             await client.connect(clientTransport)
             for (const name of names) {
-                const result = await client.callTool({ name, arguments: name === 'search_inboxes' ? { q: 'agent' } : {} })
+                const result = await client.callTool(name === 'search_inboxes' ? { name: 'list_inboxes', arguments: { q: 'agent' } } : { name, arguments: {} })
                 assert.ok(!result.isError, result.content?.[0]?.text)
             }
         } finally {
