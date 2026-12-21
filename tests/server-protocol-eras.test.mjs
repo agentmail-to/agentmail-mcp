@@ -1,3 +1,4 @@
+import './discovery-api.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -164,4 +165,33 @@ test('a listen request for tool changes is acknowledged and ended at once', asyn
     assert.ok(Date.now() - started < 5_000, `listen stayed open ${Date.now() - started} ms`)
     assert.match(text, /notifications\/subscriptions\/acknowledged/)
     assert.match(text, /"resultType":"complete"/)
+})
+
+test('each tools/list uses only the current credential across regions and both protocol eras', async () => {
+    const list = async (key, legacy) => {
+        const headers = { 'x-api-key': key }
+        const res = legacy ? await fetch(url, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        }) : await modern('tools/list', headers)
+        return messageOf(res)
+    }
+    for (const legacy of [true, false]) {
+        const names = async (key) => (await list(key, legacy)).result.tools.map((tool) => tool.name)
+        assert.deepEqual(await names('am_read'), [
+            'list_threads', 'search_threads', 'get_thread', 'get_attachment',
+            'list_messages', 'search_messages', 'get_message',
+        ])
+        assert.deepEqual(await names('am_eu_send'), ['send_message', 'reply_to_message', 'forward_message'])
+        assert.deepEqual(await names('am_empty'), [])
+        assert.deepEqual(await names('am_invalid'), [])
+        for (const key of ['am_failure', 'am_old']) {
+            const response = await list(key, legacy)
+            assert.equal(response.error.code, -32603)
+            assert.equal(response.result, undefined)
+        }
+        const all = await names('am_dummy')
+        assert.ok(!all.includes('list_organizations') && !all.includes('select_organization'))
+    }
 })

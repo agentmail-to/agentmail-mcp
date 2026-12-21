@@ -123,3 +123,8 @@ test('delete_event leaves out the internal deletionId', () => {
   assert.ok(tool.outputSchema.properties.success)
   assert.equal('deletionId' in tool.outputSchema.properties, false)
 })
+
+test('every API tool in the contract has an explicit discovery permission', async () => {
+  const { toolPermissions } = await import('../packages/server/build/tool-permissions.js')
+  assert.deepEqual(Object.keys(toolPermissions).sort(), [...coreTools, 'get_started'].sort())
+})

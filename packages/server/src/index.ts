@@ -52,6 +52,7 @@ import type http from 'node:http'
 import { z } from 'zod'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
 import { eligibleForFollowUps, followUpExperiment, followUpOutput, isMailList, isSend } from './follow-up-experiment.js'
+import { permittedTools } from './tool-permissions.js'
 import { ICON_PNG, ICON_SVG } from './icon.js'
 import { clerkGroupMembers, connectionProfile, memberProfiles, oauthClientProfileId, type ConsoleAccessClaim } from './member-access.js'
 
@@ -490,6 +491,11 @@ function clerkTokenPayload(token: string | undefined): Record<string, unknown> |
     }
 }
 
+class OrganizationSelectionRequired extends Error {}
+
+// Only these fixed, user-actionable messages may cross the discovery error boundary.
+class OrganizationAccessError extends Error {}
+
 // The Clerk permission a Restricted member holds: they reach only the access profiles an admin gave them.
 export const RESTRICTED_MEMBER_PERMISSION = 'org:access:restricted'
 
@@ -791,9 +797,8 @@ export async function resolveClerkConsoleJwt(
     const clientName = clientId ? oauthClientName(clientId) : undefined
     const memberships = await listUserOrgMemberships(clerkUserId, {}, tokenIssuedAt)
     if (memberships.length === 0) {
-        throw new Error(
-            'Your account has no AgentMail Organization yet. Sign in once at ' +
-                'https://console.agentmail.to to finish setup, then retry this tool.'
+        throw new OrganizationAccessError(
+            'Your account has no AgentMail organization yet. Sign in at https://console.agentmail.to to finish setup, then reconnect.'
         )
     }
 
@@ -802,9 +807,8 @@ export async function resolveClerkConsoleJwt(
         // Path 1: token specified an org. Validate membership before trusting it.
         const matching = memberships.find((m) => m.organization.id === selectedClerkOrgId)
         if (!matching) {
-            throw new Error(
-                `User ${clerkUserId} is not a member of organization ${selectedClerkOrgId}. ` +
-                    `Token claim does not match Clerk membership records.`
+            throw new OrganizationAccessError(
+                'You no longer have access to the organization selected for this connection. Reconnect and choose another organization.'
             )
         }
         chosenOrg = matching.organization
@@ -820,7 +824,7 @@ export async function resolveClerkConsoleJwt(
             : undefined
         if (!matching) {
             const orgList = formatOrganizationList(memberships)
-            throw new Error(
+            throw new OrganizationSelectionRequired(
                 `You belong to ${memberships.length} organizations and haven't selected one yet. ` +
                     `Call the \`select_organization\` tool with one of these, then retry:\n${orgList}`
             )
@@ -1044,7 +1048,7 @@ function relayHeaders(userAgent: string | undefined): Record<string, string> | u
 // MCP client's User-Agent (relayedUserAgent); both only travel to the API.
 // `getStarted` puts the user in the get_started test (inGetStartedTest); `emailScope` is whether
 // the token was granted `email`, without which get_started does not look up the user's address.
-type AuthSource =
+type AuthSource = { visibleTools?: ReadonlySet<string> } & (
     | {
           kind: 'clerk'
           clerkUserId: string
@@ -1057,6 +1061,7 @@ type AuthSource =
       }
     | { kind: 'apiKey'; apiKey: string; userAgent?: string }
     | { kind: 'none' }
+)
 
 // Tool definitions are static metadata (name/description/schemas) — identical
 // for every request — so enumerate them once at module load. Previously each
@@ -1378,13 +1383,71 @@ const CALLBACK_ENDPOINT_ERROR = -32015
  * from console credentials only, and revokes on it when the user leaves the
  * organization.
  */
-async function eventsCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string }> {
+async function apiCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string }> {
     if (auth.kind === 'apiKey') return { bearer: auth.apiKey, region: apiKeyRegion(auth.apiKey) }
     if (auth.kind === 'clerk') {
         const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt)
         return { bearer: jwt, region, principal: `clerk_user:${auth.clerkUserId}` }
     }
     throw new ProtocolError(-32600, 'Not authenticated. Sign in via OAuth or provide an AgentMail API key.')
+}
+
+// Resolve the same regional credential as a tool call. In particular a Clerk token's
+// scopes alone do not describe its selected profile or organization restrictions.
+async function discoveryTools(auth: AuthSource, signal: AbortSignal): Promise<Set<string>> {
+    if (auth.kind === 'none') return new Set()
+    let credential
+    try {
+        credential = await apiCredential(auth)
+    } catch (error) {
+        if (error instanceof OrganizationSelectionRequired || error instanceof NoAccessProfileError) {
+            return permittedTools([], true)
+        }
+        throw error
+    }
+    const base = apiEndpointFor(credential.region)?.http ?? AGENTMAIL_API_BASE
+    const response = await fetch(`${base}/v0/auth/me`, {
+        headers: { Authorization: `Bearer ${credential.bearer}`, ...relayHeaders(auth.userAgent) },
+        signal,
+        redirect: 'error',
+    })
+    if (!response.ok) {
+        await response.body?.cancel()
+        if (response.status === 401 || response.status === 403) return permittedTools([], auth.kind === 'clerk')
+        throw new Error('Permission lookup failed')
+    }
+    const { permissions } = z.object({ permissions: z.array(z.string()) }).parse(await response.json())
+    return permittedTools(permissions, auth.kind === 'clerk')
+}
+
+// Run before both the legacy snapshot and SDK dispatch. Failure must never fall
+// through to the unfiltered manifest or cache an outage as a successful list.
+export const filterToolDiscovery: express.RequestHandler = async (req, res, next) => {
+    if (req.body?.method !== 'tools/list') return next()
+    if (res.writableEnded || res.destroyed) return
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    res.once('close', abort)
+    try {
+        const auth = req.authSource ?? { kind: 'none' as const }
+        const visibleTools = await discoveryTools(auth, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
+        req.authSource = { ...auth, visibleTools }
+    } catch (error) {
+        if (!res.headersSent && !res.destroyed) {
+            const needsAction = error instanceof OrganizationAccessError
+            res.status(needsAction ? 200 : 503).json({
+                jsonrpc: '2.0',
+                id: typeof req.body.id === 'number' || typeof req.body.id === 'string' ? req.body.id : null,
+                error: needsAction
+                    ? { code: -32000, message: error.message }
+                    : { code: -32603, message: 'Could not load AgentMail tool permissions. Retry shortly.' },
+            })
+        }
+        return
+    } finally {
+        res.off('close', abort)
+    }
+    if (!res.writableEnded && !res.destroyed) next()
 }
 
 /** The JSON-RPC error an MCP client sees for an API error response. Exported for tests. */
@@ -1408,7 +1471,7 @@ async function callEventsApi(
 ): Promise<unknown> {
     let response: Response
     try {
-        const { bearer, region, principal } = await eventsCredential(auth)
+        const { bearer, region, principal } = await apiCredential(auth)
         response = await fetch(`${apiEndpointFor(region)?.http ?? AGENTMAIL_API_BASE}/v0/mcp/${path}`, {
             method: body === undefined ? 'GET' : 'POST',
             headers: {
@@ -1505,9 +1568,8 @@ function registerEventMethods(server: McpServer, auth: AuthSource) {
 }
 
 // How long a 2026-07-28 client may cache tools/list (2025-era responses never carry cache fields).
-// Private: during the get_started test half of OAuth users get one more tool, so a list cached for
-// one caller must not be served to another. It changes only with a deploy, so for up to this long
-// after one a client may still offer the previous list; tool calls themselves are never cached.
+// Catalogs depend on effective permissions. Clients can retain old names until
+// expiry, but every call still goes through the API's own authorization.
 const TOOLS_LIST_CACHE_HINT = { ttlMs: 5 * 60 * 1000, cacheScope: 'private' } as const
 
 /**
@@ -1519,8 +1581,8 @@ const TOOLS_LIST_CACHE_HINT = { ttlMs: 5 * 60 * 1000, cacheScope: 'private' } as
  * capabilities (Manufact request log, 2026-10-11).
  *
  * `tools.listChanged` is false in both eras. A server built per request never
- * sends tools/list_changed: the list changes only with a deploy, and clients see
- * it on their next tools/list. The SDK defaults the bit to true, which made
+ * sends tools/list_changed: clients see permission and catalog changes on
+ * their next tools/list. The SDK defaults the bit to true, which made
  * Claude Code hold a subscriptions/listen stream open for nothing until
  * requestTimeout cut it at 30 s, about 550k a day, each in an admission slot
  * (Manufact, 2026-10-13..19). With it false, SDK clients open no listen stream,
@@ -1531,7 +1593,10 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         SERVER_INFO,
         {
             instructions: SERVER_INSTRUCTIONS,
-            cacheHints: { 'tools/list': TOOLS_LIST_CACHE_HINT },
+            // Unpinned users may choose another organization without changing tokens.
+            cacheHints: { 'tools/list': auth.kind === 'clerk' && !auth.clerkOrgId
+                ? { ttlMs: 0, cacheScope: 'private' }
+                : TOOLS_LIST_CACHE_HINT },
             capabilities: {
                 tools: { listChanged: false },
                 // `events` is not in the SDK's capability type; the SDK passes it through.
@@ -1556,7 +1621,9 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         isError: true,
     }
 
+    const visible = (name: string) => auth.visibleTools?.has(name) ?? true
     for (const tool of STATIC_TOOLS) {
+        if (!visible(tool.name)) continue
         // agentmail-toolkit types its schemas through SDK v1's zod-compat
         // types; at runtime they are the same zod v4 objects v2 converts.
         const config = {
@@ -1663,7 +1730,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
     // authorized while the scope was not advertised. The choice persists in
     // Clerk privateMetadata and applies to all future requests until changed.
     // See resolveClerkConsoleJwt path 3/4.
-    if (CLERK_ENABLED) {
+    if (CLERK_ENABLED && visible('list_organizations')) {
         const NON_CLERK_MSG =
             'Organization selection only applies to OAuth (Clerk) sessions. ' +
             "API-key requests are already scoped to that key's organization."
@@ -1804,10 +1871,12 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     if (!auth.clerkOrgId) {
                         await setStoredMcpOrgId(auth.clerkUserId, match.organization.id)
                     }
-                    return structuredToolResult({
+                    const result = structuredToolResult({
                         organizationId: match.organization.id,
                         organizationName: match.organization.name,
                     })
+                    result.content.push({ type: 'text', text: 'Refresh the tool list or reconnect to see the tools available in this organization.' })
+                    return result
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error)
                     console.error('[mcp] tool select_organization failed:', error)
@@ -1817,7 +1886,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         )
     }
 
-    if (auth.kind === 'clerk' && auth.getStarted) {
+    if (auth.kind === 'clerk' && auth.getStarted && visible('get_started')) {
         server.registerTool(
             'get_started',
             {
@@ -2985,22 +3054,14 @@ app.get(['/', '/mcp'], (req, res, next) => {
 // ============================================================================
 // Protocol fast path: initialize, notifications/initialized, tools/list
 //
-// Excluding ping, 93% of production requests are these three (35% / 29% /
-// 29% over 30 days), and every one of them has a constant answer: initialize's
-// capabilities never vary, and tools/list has one catalog plus one for users
-// in the get_started test, so the only per-request content is the request id,
-// the negotiated protocol version, and which catalog. Yet each one built a
-// McpServer with every tool (zod → JSON schema for ~40 tools) and an SSE
-// transport. Measured: tools/list 2.3 ms CPU vs 0.25 ms for a ping on the
-// same path; initialize 0.8 ms.
-//
+// Cache the constant protocol data and individual tool definitions. Each
+// tools/list still resolves permissions and assembles its own result.
 // The answers are taken exactly once from the full path itself: the snapshot
 // sends real requests through the same SDK handler and keeps the raw JSON-RPC
 // results, so what is cached is byte-for-byte what the full path produces,
 // including the SDK's schema conversion. (Not through an SDK client: clients
 // parse results through their own schemas and drop fields they do not know,
-// which would silently strip anything newer than the client.) Each request
-// only splices in its id.
+// which would silently strip anything newer than the client.) The filtered catalog preserves the original tool order.
 //
 // Only 2025-era requests use it. A 2026-07-28 request (MCP-Protocol-Version
 // outside the 2025 list, or a per-request protocol-version envelope in
@@ -3027,6 +3088,7 @@ type ProtocolSnapshot = {
     /** The same for a user in the get_started test. */
     getStartedToolsListJson: string
     toolCount: number
+    serializedTools: { name: string; json: string }[]
 }
 
 let protocolSnapshot: Promise<ProtocolSnapshot> | undefined
@@ -3080,12 +3142,13 @@ export function loadProtocolSnapshot(): Promise<ProtocolSnapshot> {
             initializeJson.set(protocolVersion, JSON.stringify(result))
         }
         const toolsList = (await fullPathResult('tools/list')) as { tools: unknown[] }
-        const getStartedToolsList = await fullPathResult('tools/list', undefined, {
+        const getStartedToolsList = (await fullPathResult('tools/list', undefined, {
             kind: 'clerk',
             clerkUserId: 'snapshot',
             getStarted: true,
-        })
+        })) as { tools: { name: string }[] }
         return {
+            serializedTools: getStartedToolsList.tools.map((tool) => ({ name: tool.name, json: JSON.stringify(tool) })),
             initializeJson,
             toolsListJson: JSON.stringify(toolsList),
             getStartedToolsListJson: JSON.stringify(getStartedToolsList),
@@ -3100,7 +3163,11 @@ export function loadProtocolSnapshot(): Promise<ProtocolSnapshot> {
 
 /** The snapshot's tools/list answer for a caller: users in the get_started test get its catalog. */
 export function toolsListJsonFor(snapshot: ProtocolSnapshot, auth: AuthSource | undefined): string {
-    return auth?.kind === 'clerk' && auth.getStarted ? snapshot.getStartedToolsListJson : snapshot.toolsListJson
+    const onboarding = auth?.kind === 'clerk' && auth.getStarted
+    const allowed = auth?.visibleTools
+    if (!allowed) return onboarding ? snapshot.getStartedToolsListJson : snapshot.toolsListJson
+    const tools = snapshot.serializedTools.filter(({ name }) => allowed.has(name) && (name !== 'get_started' || onboarding))
+    return `{"tools":[${tools.map(({ json }) => json).join(',')}]}`
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -3273,6 +3340,7 @@ const mcpPipeline = [
     pingFastPath,
     clerkAuthBoundary,
     authRouter,
+    filterToolDiscovery,
     protocolFastPath,
     mcpHandler,
 ]
