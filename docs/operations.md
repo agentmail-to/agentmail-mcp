@@ -313,6 +313,61 @@ GROUP BY origin
 
 Treat these reads as supporting evidence only. The latest new linked review with a thread ID replaces the previous match for that thread. Each replica matches up to 10,000 entries for 14 days from creation. Restarts, other replicas, later edits or deletions and ordinary thread reads make this unsuitable for measuring completion rates.
 
+### Inbox follow-up experiment
+
+`inbox_follow_ups_v1` is on by default. Set `AGENTMAIL_FOLLOW_UP_EXPERIMENT=off` and restart all replicas to stop both interventions and their extra requests and analytics. The existing instructions, optional output schemas and baseline instrumentation stay in place. No event or email is sent automatically.
+
+The routed internal organization ID determines the arm. Half the hash space receives both interventions. Every user and client in that organization has the same assignment. Eligible calls use US OAuth with full access or a profile granting `message_read`, `calendar_event_read` and `calendar_event_create`. The API still enforces scope and organization policy. The server cannot determine whether the user delegated a given task.
+
+- After a successful `send_message` or `reply_to_message`, treatment results include `calendarGuidance`. The agent decides whether a concrete open commitment warrants one private, thread-linked `create_event`.
+- A successful first page of `list_messages` or `list_threads` in treatment can include `calendar.dueFollowUps`. Each entry contains only `eventId`, `threadId` and `dueAt`. The agent checks the conversation before taking action. The inbox may be shared. The private review is visible to other authorized users of that inbox.
+- Only confirmed, timed, one-off API events scheduled ahead with no guests, a UUID thread link, `metadata.purpose = "follow_up"` and no agent task qualify for display. Cancellation, deletion, `metadata.completed = true` or a completion timestamp suppresses a review. A resolved email alone cannot update an event. At most three distinct threads due within the last seven days appear per listing. Per replica, check at most once per minute per user, client and inbox, and suppress a thread for a day after showing or observing a due read. Restarts, cache eviction and replica changes can repeat a suggestion.
+
+Calendar lookups use the original caller's scoped client. The agenda omits metadata, so each lookup checks the 25 most recently updated stored events for that inbox. The limit, replication lag, changed links, deletion and failures can all hide reviews. Lookups have a 500 ms timeout, no retries and an eight-request concurrency cap per replica. Listings wait for this optional lookup. Failures leave the original mail response intact. With PostHog configured, a successful first-page `get_thread` also starts a background lookup in **both** arms to measure due reads independently of surfacing. These extra API reads are not agent-initiated agenda checks. Monitor mail latency, API volume, rate limiting and lookup failures.
+
+#### Measurement
+
+PostHog events under `mcp.follow_up.` carry the usual routed OAuth identity fields, `experiment` and `variant` (`control` or `treatment`).
+
+| Suffix | Meaning |
+| --- | --- |
+| `eligible_send` | Successful send or reply in either arm. Use the first per organization for enrollment. |
+| `review_created` | New HTTP 201 linked review with a thread, including `follow_up_origin`. Both arms allow any nonblank purpose for measurement. |
+| `surfaced` | One review included in a treatment listing. |
+| `review_revisited` | Successful read of the linked thread at or after its current due time and within 14 days of creation. May repeat. |
+| `lookup_failed` | An optional lookup failed, timed out or hit the concurrency cap. Includes the originating tool. |
+
+The opaque `review_key` joins a single event across replicas. It includes the API-generated event UUID, organization, user, client, inbox and thread in a domain-separated digest. No raw event, thread or message IDs, addresses, exact due times or mail or calendar text are sent. The server stops emitting the key 14 days after creation. A different user or OAuth client reading the same inbox will not match. Existing `thread_revisited` events use a separate process-local method and should be excluded.
+
+Compare the percentage of enrolled organizations with at least one self-reported agent-initiated creation followed by a matching due read in the first 14 days. Wait until both cohorts have matured. Include organizations with zero reviews. Check arm balance and compare all origins separately to detect changes in self-reporting. A read does not prove the agent resolved anything or that the specific enrollment email prompted the review.
+
+```sql
+WITH enrolled AS (
+    SELECT properties.organization_id AS org, properties.variant AS arm, min(timestamp) AS enrolled_at
+    FROM events
+    WHERE event = 'mcp.follow_up.eligible_send' AND properties.experiment = 'inbox_follow_ups_v1'
+    GROUP BY org, arm
+    HAVING enrolled_at <= now() - INTERVAL 14 DAY
+), reviews AS (
+    SELECT properties.organization_id AS org, properties.variant AS arm, properties.review_key AS link,
+           minIf(timestamp, event = 'mcp.follow_up.review_created') AS created_at,
+           minIf(timestamp, event = 'mcp.follow_up.review_revisited') AS revisited_at
+    FROM events
+    WHERE properties.experiment = 'inbox_follow_ups_v1'
+      AND ((event = 'mcp.follow_up.review_created' AND properties.follow_up_origin = 'agent_initiated')
+           OR event = 'mcp.follow_up.review_revisited')
+    GROUP BY org, arm, link
+    HAVING countIf(event = 'mcp.follow_up.review_created') > 0
+       AND countIf(event = 'mcp.follow_up.review_revisited') > 0
+)
+SELECT e.arm, uniqExact(e.org) AS organizations,
+       uniqExactIf(e.org, r.created_at >= e.enrolled_at AND r.revisited_at >= r.created_at
+                   AND r.revisited_at < e.enrolled_at + INTERVAL 14 DAY) AS revisited,
+       round(100.0 * revisited / organizations, 2) AS percent
+FROM enrolled e LEFT JOIN reviews r ON e.org = r.org AND e.arm = r.arm
+GROUP BY e.arm
+```
+
 ### PostHog configuration
 
 - `POSTHOG_API_KEY`: the PostHog project token (the public one the console uses). Unset, nothing is sent.

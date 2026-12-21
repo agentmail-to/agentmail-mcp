@@ -51,6 +51,7 @@ import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
+import { eligibleForFollowUps, followUpExperiment, followUpOutput, isMailList, isSend } from './follow-up-experiment.js'
 import { ICON_PNG, ICON_SVG } from './icon.js'
 import { clerkGroupMembers, connectionProfile, memberProfiles, oauthClientProfileId, type ConsoleAccessClaim } from './member-access.js'
 
@@ -86,6 +87,9 @@ const AGENTMAIL_WS_URL = AGENTMAIL_API_URL && wsUrlFor(AGENTMAIL_API_URL)
 function wsUrlFor(apiUrl: string): string {
     return apiUrl.replace('https://api.', 'wss://ws.')
 }
+
+// Keep the catalog identical across variants and allow an operational rollback without redeploying code.
+const FOLLOW_UP_EXPERIMENT = process.env.AGENTMAIL_FOLLOW_UP_EXPERIMENT !== 'off'
 
 // Product analytics for get_started, daily OAuth tool use and individual calendar results.
 // POSTHOG_API_KEY is the PostHog project token, the public one the console ships to browsers;
@@ -194,7 +198,8 @@ function captureFollowUpResult(
     tool: 'create_event' | 'get_thread',
     args: Record<string, unknown>,
     result: ToolResult,
-    status?: number
+    status?: number,
+    experiment?: ReturnType<typeof followUpExperiment>
 ) {
     if (!POSTHOG_API_KEY) return
     const actor = { clerkUserId: auth.clerkUserId, organizationId: organization.organizationId, userAgent: auth.userAgent }
@@ -202,6 +207,9 @@ function captureFollowUpResult(
         ? createEventProperties(actor, args, result.isError ? undefined : result.structuredContent?.event, status)
         : !result.isError && threadRevisit(actor, args)
     if (!properties) return
+    if ('outcome' in properties && properties.outcome === 'created' && properties.linked_follow_up) {
+        experiment?.created(result.structuredContent?.event, properties.follow_up_origin)
+    }
     const name = tool === 'create_event' ? 'mcp.create_event.completed' : 'mcp.follow_up.thread_revisited'
     void captureEvent(name, auth.clerkUserId, {
         organization_id: organization.organizationId,
@@ -778,7 +786,7 @@ export async function resolveClerkConsoleJwt(
     selectedClerkOrgId?: string,
     clientId?: string,
     tokenIssuedAt?: number
-): Promise<{ jwt: string; region: Region; clerkOrgId: string; organizationId: string }> {
+): Promise<{ jwt: string; region: Region; clerkOrgId: string; organizationId: string; access?: ConsoleAccessClaim }> {
     // Started first so it overlaps the membership and organization lookups.
     const clientName = clientId ? oauthClientName(clientId) : undefined
     const memberships = await listUserOrgMemberships(clerkUserId, {}, tokenIssuedAt)
@@ -840,6 +848,7 @@ export async function resolveClerkConsoleJwt(
         region,
         clerkOrgId: chosenOrg.id,
         organizationId: internalOrgId,
+        ...(access && { access }),
     }
 }
 
@@ -1149,6 +1158,10 @@ const STATIC_TOOLS = staticToolkit
         return guidance ? { ...tool, description: tool.description + ' ' + guidance } : tool
     })
     .map((tool) => tool.name === 'create_event' ? { ...tool, inputSchema: { ...tool.inputSchema, followUpOrigin } } : tool)
+    .map((tool) => ({
+        ...tool,
+        outputSchema: { ...tool.outputSchema, ...followUpOutput(tool.name) },
+    }))
     // delete_event's deletionId is a background-deletion handle no tool takes: an
     // unnecessary internal identifier here, as auth_me's are. The tool callback strips
     // it from the result to match.
@@ -1551,12 +1564,13 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         server.registerTool(tool.name, config, async (args: Record<string, unknown>, ctx) => {
             const signal = ctx.mcpReq.signal
             let routed: ToolOrganization | undefined
+            let experiment: ReturnType<typeof followUpExperiment> | undefined
             let createStatus: number | undefined
             let result: ToolResult
             try {
                 let client: AgentMailClient
                 if (auth.kind === 'clerk') {
-                    const { jwt, region, ...organization } = await resolveClerkConsoleJwt(
+                    const { jwt, region, access, ...organization } = await resolveClerkConsoleJwt(
                         auth.clerkUserId,
                         auth.clerkOrgId,
                         auth.clerkClientId,
@@ -1564,6 +1578,29 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     )
                     routed = organization
                     captureToolUse(auth, organization, tool.name)
+                    if (
+                        FOLLOW_UP_EXPERIMENT &&
+                        eligibleForFollowUps(region, access) &&
+                        typeof args.inboxId === 'string' &&
+                        (isSend(tool.name) || isMailList(tool.name) || tool.name === 'get_thread' || tool.name === 'create_event')
+                    ) {
+                        experiment = followUpExperiment(
+                            {
+                                organizationId: organization.organizationId,
+                                clerkUserId: auth.clerkUserId,
+                                client: auth.clerkClientId ?? auth.userAgent ?? '',
+                                inboxId: args.inboxId,
+                            },
+                            (event, properties) => {
+                                void captureEvent(event, auth.clerkUserId, {
+                                    organization_id: organization.organizationId,
+                                    clerk_organization_id: organization.clerkOrgId,
+                                    mcp_user_agent: auth.userAgent,
+                                    ...properties,
+                                })
+                            }
+                        )
+                    }
                     const onStatus = tool.name === 'create_event' && POSTHOG_API_KEY
                         ? (status: number) => { createStatus = status }
                         : undefined
@@ -1577,6 +1614,10 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 if (tool.name === 'get_thread') {
                     const page = await runGetThread(tool, client, args, signal)
                     if (auth.kind === 'clerk' && routed) captureFollowUpResult(auth, routed, tool.name, args, page)
+                    if (POSTHOG_API_KEY && !page.isError && !args.pageToken && 'structuredContent' in page) {
+                        // Both arms measure the same successful first-page read. Never wait on analytics.
+                        void experiment?.read(client, page.structuredContent.threadId)
+                    }
                     return page
                 }
 
@@ -1591,6 +1632,13 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     toolArgs = eventArgs
                 }
                 result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, toolArgs, { signal }))
+                if (experiment && !result.isError && result.structuredContent) {
+                    const { threadId, messageId } = result.structuredContent
+                    let extra
+                    if (isSend(tool.name) && threadId && messageId) extra = experiment.sent(tool.name)
+                    if (isMailList(tool.name) && !args.pageToken) extra = await experiment.listed(client, tool.name)
+                    if (extra) return { ...result, ...structuredToolResult({ ...result.structuredContent, ...extra }) }
+                }
                 if (tool.name === 'delete_event' && result.structuredContent) {
                     const { deletionId: _deletionId, ...structuredContent } = result.structuredContent
                     return { ...result, structuredContent, content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }] }
@@ -1600,7 +1648,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             }
             if (tool.name === 'get_agenda' && auth.kind === 'clerk' && routed) captureAgendaResult(auth, routed, args, result)
             if (tool.name === 'create_event' && auth.kind === 'clerk' && routed) {
-                captureFollowUpResult(auth, routed, tool.name, args, result, createStatus)
+                captureFollowUpResult(auth, routed, tool.name, args, result, createStatus, experiment)
             }
             return result
         })
