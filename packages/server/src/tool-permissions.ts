@@ -49,14 +49,14 @@ export const toolPermissions = {
     get_started: 'inbox_read',
 } as const
 
-export function permittedTools(permissions: string[], oauth: boolean): Set<string> {
+export function permittedTools(permissions: string[], canSelectOrganization: boolean): Set<string> {
     const grants = new Set(permissions)
     const names = new Set<string>()
     for (const [name, permission] of Object.entries(toolPermissions)) {
         if (grants.has(permission)) names.add(name)
     }
     // An OAuth user may still need to choose an organization before grants can be resolved.
-    if (oauth) {
+    if (canSelectOrganization) {
         names.add('list_organizations')
         names.add('select_organization')
     }
