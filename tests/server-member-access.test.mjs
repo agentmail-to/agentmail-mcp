@@ -202,11 +202,15 @@ test('OAuth discovery uses the selected profile and the API effective grants', a
     }
     const tools = await discover(user, org)
     assert.deepEqual(access.permissions, { inbox_read: true, message_read: true })
-    assert.ok(tools.includes('list_organizations') && tools.includes('get_message'))
+    assert.ok(tools.includes('get_message'))
+    assert.ok(!tools.includes('list_organizations') && !tools.includes('select_organization'))
     assert.ok(!tools.includes('get_started') && !tools.includes('send_message') && !tools.includes('list_inboxes'))
 
-    const restricted = await member('user_no_profile', { permissions: ['org:access:restricted'] })
-    assert.deepEqual(await discover('user_no_profile', restricted), ['list_organizations', 'select_organization'])
+    // A single membership resolves automatically even without a token organization.
+    assert.deepEqual(await discover(user), tools)
+    globalThis.fetch = async () => json({}, 403)
+    assert.deepEqual(await discover(user), [])
+    assert.deepEqual(await discover(user, org), [])
 })
 
 test('an unpinned user can select an organization and rediscover the catalog', async (t) => {
@@ -215,7 +219,8 @@ test('an unpinned user can select an organization and rediscover the catalog', a
     const { createMcpServer, filterToolDiscovery } = await import('../packages/server/build/index.js')
     const { clerkClient } = await import(new URL('../packages/server/node_modules/@clerk/express/dist/index.mjs', import.meta.url))
     const clerkUserId = 'user_multiple'
-    const memberships = ['org_a', 'org_b'].map(id => ({
+    const memberships = ['org_a', 'org_b', 'org_restricted'].map(id => ({
+        permissions: id === 'org_restricted' ? ['org:access:restricted'] : [],
         organization: { id, name: id, publicMetadata: { internalOrgId: 'internal_' + id } },
     }))
     await listUserOrgMemberships(clerkUserId, { listMemberships: async () => ({ data: memberships }) })
@@ -228,8 +233,8 @@ test('an unpinned user can select an organization and rediscover the catalog', a
     users.updateUserMetadata = async (_, update) => { privateMetadata = update.privateMetadata }
     globalThis.fetch = async () => json({ permissions: ['message_read'] })
     const authSource = { kind: 'clerk', clerkUserId }
-    const discover = async () => {
-        const req = { body: { method: 'tools/list' }, authSource }
+    const discover = async (clerkOrgId) => {
+        const req = { body: { method: 'tools/list' }, authSource: { ...authSource, clerkOrgId } }
         await filterToolDiscovery(req, new EventEmitter(), () => {})
         const server = createMcpServer(req.authSource)
         const client = new Client({ name: 'discovery', version: '1' })
@@ -245,7 +250,23 @@ test('an unpinned user can select an organization and rediscover the catalog', a
     const selected = await client.callTool({ name: 'select_organization', arguments: { organization: 'org_b' } })
     assert.equal(selected.structuredContent.organizationId, 'org_b')
     assert.match(selected.content[1].text, /Refresh/)
-    assert.ok((await discover()).names.includes('get_message'))
+    const afterSelection = (await discover()).names
+    assert.ok(afterSelection.includes('get_message'))
+    assert.ok(afterSelection.includes('list_organizations') && afterSelection.includes('select_organization'))
+
+    // A consent-screen selection takes precedence over the same user's saved choice.
+    const pinned = (await discover('org_a')).names
+    assert.ok(pinned.includes('get_message'))
+    assert.ok(!pinned.includes('list_organizations') && !pinned.includes('select_organization'))
+
+    globalThis.fetch = async () => json({}, 401)
+    assert.deepEqual((await discover()).names, names)
+    assert.deepEqual((await discover('org_a')).names, [])
+
+    // A missing profile in the stored organization must still allow switching out of it.
+    privateMetadata = { mcpSelectedOrgId: 'org_restricted' }
+    globalThis.fetch = async () => { throw new Error('no profile should reach the API') }
+    assert.deepEqual((await discover()).names, names)
 })
 
 test('discovery distinguishes missing membership from a temporary Clerk failure', async (t) => {
@@ -280,6 +301,13 @@ test('discovery distinguishes missing membership from a temporary Clerk failure'
     assert.equal(lostStatus, 200)
     assert.match(lost, /Reconnect and choose another organization/)
     assert.doesNotMatch(lost, /org_removed|user_removed/)
+
+    const restricted = await member('user_no_profile', { permissions: ['org:access:restricted'] })
+    for (const org of [restricted, undefined]) {
+        const [profileStatus, profile] = await discover('user_no_profile', org)
+        assert.equal(profileStatus, 200)
+        assert.match(profile, /Ask an admin.*reconnect/)
+    }
 
     users.getOrganizationMembershipList = async () => { throw new Error('private upstream detail') }
     const [status, message] = await discover('user_outage')

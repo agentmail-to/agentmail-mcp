@@ -215,8 +215,12 @@ Deploy the API change that adds `permissions` to `GET /v0/auth/me` in both regio
 deploying this server. Each `tools/list` reads the effective grants using the API key or the
 same regional console JWT as a tool call. A failed lookup or a response without the permission
 list returns an error. Missing memberships or a lost organization require setup or reconnection
-and return an actionable JSON-RPC error. A rejected credential gets no API tools. OAuth users can still list and
-select organizations when they need to choose one or have no usable access profile.
+and return an actionable JSON-RPC error. A rejected credential gets no API tools.
+
+Only OAuth users with multiple memberships and no `org_id` in the token see `list_organizations`
+and `select_organization`. They can switch even after saving a choice. Until they choose, or if
+the selected organization has no usable access profile, they see just those two tools.
+When switching is unavailable, a missing profile returns guidance to reconnect or contact an admin.
 
 `tool-permissions.ts` maps each API tool to its minimum grant. Add a mapping with each new
 tool. The manifest lists the complete catalog. The API checks permissions, resource scope,

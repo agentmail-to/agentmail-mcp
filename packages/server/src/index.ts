@@ -504,8 +504,8 @@ export const RESTRICTED_MEMBER_PERMISSION = 'org:access:restricted'
  * The connection has no access profile it can use: the one it was allowed with on the consent screen is gone or no
  * longer fits, or a Restricted member was never given one. Never replaced with a wider one.
  */
-export class NoAccessProfileError extends Error {
-    constructor(reason: 'unavailable' | 'none') {
+export class NoAccessProfileError extends OrganizationAccessError {
+    constructor(reason: 'unavailable' | 'none', readonly canSelectOrganization: boolean) {
         super(
             reason === 'unavailable'
                 ? 'The AgentMail access profile this connection was allowed to use has been removed or changed so it no ' +
@@ -535,14 +535,15 @@ const groupMembers = clerkGroupMembers((path) =>
 export async function connectionAccess(
     clerkUserId: string,
     membership: OrganizationMemberships[number],
-    clientId: string | undefined
+    clientId: string | undefined,
+    canSelectOrganization: boolean
 ): Promise<ConsoleAccessClaim | undefined> {
     const restricted = membership.permissions?.includes(RESTRICTED_MEMBER_PERMISSION) ?? false
     const allowedId = oauthClientProfileId(membership.privateMetadata, clientId)
     // An Admin or Member who allowed Full access, as most do, needs nothing more.
     if (!restricted && allowedId === undefined) return undefined
     const profile = connectionProfile(await memberProfiles(membership, clerkUserId, restricted, groupMembers), allowedId)
-    if (!profile) throw new NoAccessProfileError(allowedId === undefined ? 'none' : 'unavailable')
+    if (!profile) throw new NoAccessProfileError(allowedId === undefined ? 'none' : 'unavailable', canSelectOrganization)
     return profile.claim
 }
 
@@ -793,7 +794,7 @@ export async function resolveClerkConsoleJwt(
     selectedClerkOrgId?: string,
     clientId?: string,
     tokenIssuedAt?: number
-): Promise<{ jwt: string; region: Region; clerkOrgId: string; organizationId: string; access?: ConsoleAccessClaim }> {
+): Promise<{ jwt: string; region: Region; clerkOrgId: string; organizationId: string; canSelectOrganization: boolean; access?: ConsoleAccessClaim }> {
     // Started first so it overlaps the membership and organization lookups.
     const clientName = clientId ? oauthClientName(clientId) : undefined
     const memberships = await listUserOrgMemberships(clerkUserId, {}, tokenIssuedAt)
@@ -835,7 +836,9 @@ export async function resolveClerkConsoleJwt(
 
     // The access profile this connection uses in the organization (agentmail-api plans/CONSOLE_MEMBER_ACCESS.md).
     const chosenMembership = memberships.find((m) => m.organization.id === chosenOrg.id)!
-    const access = await connectionAccess(clerkUserId, chosenMembership, clientId)
+    // A stored choice can be changed, but a consent-screen choice is fixed for this token.
+    const canSelectOrganization = !selectedClerkOrgId && memberships.length > 1
+    const access = await connectionAccess(clerkUserId, chosenMembership, clientId, canSelectOrganization)
 
     const meta = chosenOrg.publicMetadata as Record<string, unknown>
     const region = organizationRegion(meta)
@@ -852,6 +855,7 @@ export async function resolveClerkConsoleJwt(
         jwt: await signConsoleJwt(internalOrgId, clientId, await clientName, region, user, access),
         region,
         clerkOrgId: chosenOrg.id,
+        canSelectOrganization,
         organizationId: internalOrgId,
         ...(access && { access }),
     }
@@ -1378,11 +1382,13 @@ const CALLBACK_ENDPOINT_ERROR = -32015
  * from console credentials only, and revokes on it when the user leaves the
  * organization.
  */
-async function apiCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string }> {
-    if (auth.kind === 'apiKey') return { bearer: auth.apiKey, region: apiKeyRegion(auth.apiKey) }
+async function apiCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string; canSelectOrganization: boolean }> {
+    if (auth.kind === 'apiKey') return { bearer: auth.apiKey, region: apiKeyRegion(auth.apiKey), canSelectOrganization: false }
     if (auth.kind === 'clerk') {
-        const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt)
-        return { bearer: jwt, region, principal: `clerk_user:${auth.clerkUserId}` }
+        const { jwt, region, canSelectOrganization } = await resolveClerkConsoleJwt(
+            auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt
+        )
+        return { bearer: jwt, region, principal: `clerk_user:${auth.clerkUserId}`, canSelectOrganization }
     }
     throw new ProtocolError(-32600, 'Not authenticated. Sign in via OAuth or provide an AgentMail API key.')
 }
@@ -1395,7 +1401,7 @@ async function discoveryTools(auth: AuthSource, signal: AbortSignal): Promise<Se
     try {
         credential = await apiCredential(auth)
     } catch (error) {
-        if (error instanceof OrganizationSelectionRequired || error instanceof NoAccessProfileError) {
+        if (error instanceof OrganizationSelectionRequired || (error instanceof NoAccessProfileError && error.canSelectOrganization)) {
             return permittedTools([], true)
         }
         throw error
@@ -1408,11 +1414,11 @@ async function discoveryTools(auth: AuthSource, signal: AbortSignal): Promise<Se
     })
     if (!response.ok) {
         await response.body?.cancel()
-        if (response.status === 401 || response.status === 403) return permittedTools([], auth.kind === 'clerk')
+        if (response.status === 401 || response.status === 403) return permittedTools([], credential.canSelectOrganization)
         throw new Error('Permission lookup failed')
     }
     const { permissions } = z.object({ permissions: z.array(z.string()) }).parse(await response.json())
-    return permittedTools(permissions, auth.kind === 'clerk')
+    return permittedTools(permissions, credential.canSelectOrganization)
 }
 
 // Run before both the legacy snapshot and SDK dispatch. Failure must never fall
@@ -1644,12 +1650,13 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             try {
                 let client: AgentMailClient
                 if (auth.kind === 'clerk') {
-                    const { jwt, region, access, ...organization } = await resolveClerkConsoleJwt(
+                    const { jwt, region, access, clerkOrgId, organizationId } = await resolveClerkConsoleJwt(
                         auth.clerkUserId,
                         auth.clerkOrgId,
                         auth.clerkClientId,
                         auth.clerkTokenIssuedAt
                     )
+                    const organization = { clerkOrgId, organizationId }
                     routed = organization
                     captureToolUse(auth, organization, tool.name)
                     if (
