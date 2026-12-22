@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
+import { createMcpHandler } from '../packages/server/node_modules/@modelcontextprotocol/server/dist/index.mjs'
+import { toNodeHandler } from '../packages/server/node_modules/@modelcontextprotocol/node/dist/index.mjs'
 
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://api.example.test'
@@ -63,6 +67,7 @@ test('stable routed organization split and access gates', () => {
 async function setup(t) {
     let now = Date.parse(created)
     t.mock.method(Date, 'now', () => now)
+    t.mock.method(Math, 'random', () => (state.sampled ? 0 : 1))
     const state = { captured: [], calls: [], mailStatus: 200, calendarStatus: 200, createStatus: 201, events: [event] }
     state.advance = (ms) => {
         now += ms
@@ -80,6 +85,10 @@ async function setup(t) {
         state.calls.push({ path, method: init.method, headers: new Headers(init.headers) })
         if (path.endsWith('/calendar/events')) {
             if (init.method === 'POST') return Response.json({ event }, { status: state.createStatus })
+            if (state.latency) {
+                await sleep(state.latency)
+                init.signal?.throwIfAborted()
+            }
             if (state.stall) return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
             return Response.json({ count: state.events.length, limit: 25, events: state.events }, { status: state.calendarStatus })
         }
@@ -186,6 +195,55 @@ for (const org of [1, 2]) {
     })
 }
 
+// An in-memory connection stays open after a call. Over HTTP the SDK aborts the request's signal once it answers.
+for (const [era, version, meta] of [
+    ['2025', '2025-11-25'],
+    [
+        '2026',
+        '2026-07-28',
+        {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientInfo': { name: 'experiment-test', version: '1' },
+            'io.modelcontextprotocol/clientCapabilities': {},
+        },
+    ],
+]) {
+    test(`a burst of due reads is measured after the HTTP response ends (${era} protocol)`, async (t) => {
+        const realFetch = globalThis.fetch
+        const s = await setup(t)
+        s.advance(Date.parse(due) - Date.parse(created))
+        s.latency = 100
+        const auth = { kind: 'clerk', clerkUserId: 'user_http', clerkOrgId: 'org_1' }
+        const server = createServer(toNodeHandler(createMcpHandler(() => createMcpServer(auth))))
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        t.after(() => server.close())
+        const read = async () => {
+            const res = await realFetch(`http://127.0.0.1:${server.address().port}`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    accept: 'application/json, text/event-stream',
+                    'mcp-protocol-version': version,
+                    ...(meta && { 'mcp-method': 'tools/call', 'mcp-name': 'get_thread' }),
+                },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: { name: 'get_thread', arguments: { inboxId, threadId }, _meta: meta },
+                }),
+            })
+            assert.match(await res.text(), new RegExp(threadId))
+        }
+        await Promise.all(Array.from({ length: 12 }, read))
+        for (let i = 0; i < 60 && s.captured.length < 12; i++) await sleep(50)
+        assert.deepEqual(
+            s.captured.map((x) => x.event),
+            Array(12).fill('mcp.follow_up.review_revisited')
+        )
+    })
+}
+
 test('API keys, failed sends or lists and continuation pages never trigger the experiment', async (t) => {
     const s = await setup(t)
     const keyCall = await s.connect()
@@ -212,12 +270,22 @@ test('denial and timeout preserve mail. Only private, recent, open one-offs surf
     s.advance(61_000)
     s.stall = true
     assert.deepEqual(await call('list_messages'), empty)
-    assert.deepEqual(
-        s.captured.map((x) => x.event),
-        ['mcp.follow_up.lookup_failed', 'mcp.follow_up.lookup_failed']
-    )
     s.calendarStatus = 200
     s.stall = false
+    s.sampled = true
+    s.events = []
+    s.advance(61_000)
+    assert.deepEqual(await call('list_messages'), empty)
+    s.sampled = false
+    assert.deepEqual(
+        s.captured.map(({ event, properties: p }) => [event, p.tool, p.reason, p.status, p.sample_rate]),
+        [
+            ['mcp.follow_up.lookup_failed', 'list_messages', 'http_error', 403, undefined],
+            ['mcp.follow_up.lookup_failed', 'list_messages', 'timeout', undefined, undefined],
+            ['mcp.follow_up.lookup_completed', 'list_messages', undefined, undefined, 0.05],
+        ]
+    )
+    assert.ok(s.captured[1].properties.duration_ms >= 450)
     s.advance(61_000)
     s.events = [
         { status: 'cancelled' },
@@ -290,6 +358,7 @@ test('both arms can measure free-text reviews on another replica. Early, unrelat
     const other = fresh.followUpExperiment(actor, report)
     let now = Date.parse(due) - 100
     t.mock.method(Date, 'now', () => now)
+    t.mock.method(Math, 'random', () => 1)
     await other.read(sdk, threadId)
     now += 100
     await other.read(sdk, randomUUID())
@@ -299,6 +368,25 @@ test('both arms can measure free-text reviews on another replica. Early, unrelat
     assert.equal(captured[1].properties.review_key, captured[0].properties.review_key)
     saved.createdAt = '2029-12-15T00:00:00Z'
     await other.read(sdk, threadId)
+    assert.equal(captured.length, 2)
+})
+
+test('a burst of thread reads reports the cap and leaves the listing slots free', async (t) => {
+    t.mock.method(Math, 'random', () => 1)
+    const captured = []
+    const run = followUpExperiment({ clerkUserId: 'burst', organizationId: 'internal_2', client: 'one', inboxId }, (name, p) =>
+        captured.push([name, p.tool, p.reason])
+    )
+    let answer
+    const answered = new Promise((resolve) => (answer = resolve))
+    const slow = { inboxes: { calendar: { listEvents: () => answered } } }
+    const reads = Array.from({ length: 33 }, () => run.read(slow, threadId))
+    assert.deepEqual(captured, [['mcp.follow_up.lookup_failed', 'get_thread', 'capacity']])
+    const gone = { inboxes: { calendar: { listEvents: async () => Promise.reject(new Error('Connection closed')) } } }
+    await run.listed(gone, 'list_threads', AbortSignal.abort())
+    assert.deepEqual(captured[1], ['mcp.follow_up.lookup_failed', 'list_threads', 'aborted'])
+    answer({ events: [] })
+    await Promise.all(reads)
     assert.equal(captured.length, 2)
 })
 

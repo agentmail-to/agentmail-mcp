@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { AgentMailClient } from 'agentmail'
+import { AgentMailError, type AgentMailClient } from 'agentmail'
 import { z } from 'zod'
 import type { ConsoleAccessClaim } from './member-access.js'
 
@@ -102,10 +102,12 @@ function coolDown(key: string, until: number) {
     cooldowns.set(key, until)
 }
 
-// A slow Calendar must not accumulate background work after get_thread returns.
-let inFlight = 0
-const lookupMs = 500
-const maxLookups = 8
+// A listing waits for its lookup. Nothing waits for the one after get_thread, so it gets
+// longer. Its own slots keep a burst of thread reads from failing the listing lookups.
+const listingSlots = { used: 0, max: 8, ms: 500 }
+const readSlots = { used: 0, max: 32, ms: 2000 }
+// Every failure is reported. Weight each sampled completion by 1 / sample_rate.
+const completedSampleRate = 0.05
 
 type Report = (event: string, properties: Record<string, unknown>) => void
 export function followUpExperiment(actor: Actor, report: Report) {
@@ -116,29 +118,31 @@ export function followUpExperiment(actor: Actor, report: Report) {
 
     // The agenda omits metadata. Read one page of recently updated event
     // definitions through the caller's client, never a service credential.
-    async function due(client: AgentMailClient, now: number) {
-        if (inFlight >= maxLookups) return
-        inFlight++
+    async function due(client: AgentMailClient, tool: string, now: number, slots: typeof listingSlots, request?: AbortSignal) {
+        const started = performance.now()
+        const done = (step: string, properties: Record<string, unknown>) =>
+            track(step, { tool, duration_ms: Math.round(performance.now() - started), ...properties })
+        if (slots.used >= slots.max) {
+            done('lookup_failed', { reason: 'capacity' })
+            return
+        }
+        slots.used++
+        const timeout = AbortSignal.timeout(slots.ms)
         try {
-            const page = await client.inboxes.calendar.listEvents(
-                actor.inboxId,
-                { limit: 25 },
-                {
-                    abortSignal: AbortSignal.timeout(lookupMs),
-                    timeoutInSeconds: lookupMs / 1000,
-                    maxRetries: 0,
-                }
-            )
+            const page = await client.inboxes.calendar.listEvents(actor.inboxId, { limit: 25 }, { abortSignal: timeout, maxRetries: 0 })
+            if (Math.random() < completedSampleRate) done('lookup_completed', { sample_rate: completedSampleRate })
             return page.events
                 .flatMap((event) => {
                     const item = reviewFor(actor, event)
                     return item && item.startAt <= now ? [item] : []
                 })
                 .sort((a, b) => b.startAt - a.startAt)
-        } catch {
-            return undefined
+        } catch (error) {
+            const status = error instanceof AgentMailError ? error.statusCode : undefined
+            const reason = request?.aborted ? 'aborted' : timeout.aborted ? 'timeout' : status ? 'http_error' : 'other'
+            done('lookup_failed', { reason, status })
         } finally {
-            inFlight--
+            slots.used--
         }
     }
 
@@ -151,17 +155,14 @@ export function followUpExperiment(actor: Actor, report: Report) {
             const item = reviewFor(actor, event)
             if (item) track('review_created', { review_key: item.reviewKey, follow_up_origin: origin })
         },
-        async listed(client: AgentMailClient, tool: string) {
+        async listed(client: AgentMailClient, tool: string, request: AbortSignal) {
             if (variant !== 'treatment') return
             const now = Date.now()
             const key = digest('poll', ...scope)
             if ((cooldowns.get(key) ?? 0) > now) return
             coolDown(key, now + 60_000)
-            const items = await due(client, now)
-            if (!items) {
-                track('lookup_failed', { tool })
-                return
-            }
+            const items = await due(client, tool, now, listingSlots, request)
+            if (!items) return
             const dueFollowUps = []
             for (const item of items) {
                 // Only surface the explicit marker from the send hint. The measurement
@@ -176,14 +177,12 @@ export function followUpExperiment(actor: Actor, report: Report) {
             }
             if (dueFollowUps.length) return { calendar: { dueFollowUps, guidance: reviewGuidance } }
         },
+        // Runs after the response, so the client must not be bound to the request's signal.
         async read(client: AgentMailClient, threadId: unknown) {
             if (!z.uuid().safeParse(threadId).success) return
             const now = Date.now()
-            const items = await due(client, now)
-            if (!items) {
-                track('lookup_failed', { tool: 'get_thread' })
-                return
-            }
+            const items = await due(client, 'get_thread', now, readSlots)
+            if (!items) return
             for (const item of items) {
                 if (item.threadId === threadId && now - item.createdAt < 14 * day) {
                     coolDown(shownKey(item.threadId), now + day)
