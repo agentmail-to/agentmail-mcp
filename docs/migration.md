@@ -26,3 +26,9 @@ Organization admins can also manage membership in the [AgentMail console](https:
 ## Agent Drive beta
 
 Remove `upload_file`, `list_files`, `get_file` and `delete_file` from workflows and bridge `--tools` filters. The API retired the beta endpoints. Direct calls to these names now return a tool-not-found error. Email attachments still work through `get_attachment` and the `attachments` field on outgoing mail.
+
+## Calendar events
+
+Use `list_events` wherever you used `get_agenda`. Both names call `GET /v0/inboxes/{inbox_id}/calendar/agenda` with the same inputs and return the same page of events. The agenda expands recurring events into dates, omits canceled dates and sorts by start time. The separate REST endpoint `GET /v0/inboxes/{inbox_id}/calendar/events` lists stored records by last update.
+
+Only `list_events` appears in discovery. If you filter the npm or Python bridge with `--tools`, add `list_events` and keep `get_agenda` while any automation calls it. Restart the bridge and refresh the tool list.

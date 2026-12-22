@@ -33,7 +33,7 @@ const coreTools = [
   // routes run behind the same authorizer as mail, and the calendar
   // permissions follow the message ones: a console JWT holds them unless the
   // organization's content-deny policy denies them, which answers 403.
-  'get_agenda',
+  'list_events',
   'get_event',
   'create_event',
   'update_event',
@@ -115,5 +115,6 @@ test('delete_event leaves out the internal deletionId', () => {
 
 test('every API tool in the contract has an explicit discovery permission', async () => {
   const { toolPermissions } = await import('../packages/server/build/tool-permissions.js')
+  assert.equal(toolPermissions.list_events, 'calendar_event_read')
   assert.deepEqual(Object.keys(toolPermissions).sort(), [...coreTools, 'get_started'].sort())
 })

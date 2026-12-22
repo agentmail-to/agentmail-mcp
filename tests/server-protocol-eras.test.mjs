@@ -81,6 +81,37 @@ test('a 2025-era client still negotiates the legacy era and works', async (t) =>
     assert.ok(tools.length > 30)
 })
 
+test('list_events and cached get_agenda calls use the same agenda endpoint in both protocol eras', async (t) => {
+    const realFetch = globalThis.fetch
+    const requests = []
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        const target = new URL(input.url ?? input)
+        if (target.hostname === '127.0.0.1' || target.pathname === '/v0/auth/me') return realFetch(input, init)
+        requests.push({ method: init?.method ?? input.method, target })
+        return Response.json({ events: [], count: 0, next_page_token: 'next' })
+    })
+    const args = { inboxId: 'a@example.com', after: '2026-12-01T00:00:00Z', limit: 10, pageToken: 'current' }
+    for (const mode of ['legacy', { pin: '2026-07-28' }]) {
+        const client = await connect(t, mode)
+        const { tools } = await client.listTools()
+        assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /get_agenda|Get Agenda/)
+        const list = tools.find(tool => tool.name === 'list_events')
+        assert.equal(list.title, 'List Events')
+        assert.equal(list.annotations.readOnlyHint, true)
+        for (const name of ['list_events', 'get_agenda']) {
+            const result = await client.callTool({ name, arguments: args })
+            assert.deepEqual(result.structuredContent, { events: [], count: 0, nextPageToken: 'next' })
+            const { method, target } = requests.shift()
+            assert.equal(method, 'GET')
+            assert.equal(target.pathname, '/v0/inboxes/a%40example.com/calendar/agenda')
+            assert.equal(target.searchParams.get('page_token'), args.pageToken)
+            assert.equal(target.searchParams.get('limit'), '10')
+            assert.equal(Date.parse(target.searchParams.get('after')), Date.parse(args.after))
+        }
+    }
+    assert.equal(requests.length, 0)
+})
+
 test('removed Drive tools cannot be discovered or called by cached name in either protocol era', async (t) => {
     for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         const client = await connect(t, mode)
