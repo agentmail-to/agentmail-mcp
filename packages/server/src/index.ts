@@ -1645,6 +1645,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             const signal = ctx.mcpReq.signal
             let routed: ToolOrganization | undefined
             let experiment: ReturnType<typeof followUpExperiment> | undefined
+            let lookupClient: AgentMailClient | undefined
             let createStatus: number | undefined
             let result: ToolResult
             try {
@@ -1686,6 +1687,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                         ? (status: number) => { createStatus = status }
                         : undefined
                     client = buildClient(jwt, region, signal, auth.userAgent, onStatus)
+                    // The SDK aborts `signal` once the response is sent, and this lookup runs after that.
+                    if (experiment && tool.name === 'get_thread') lookupClient = buildClient(jwt, region, undefined, auth.userAgent)
                 } else if (auth.kind === 'apiKey') {
                     client = buildClientFromApiKey(auth, signal)
                 } else {
@@ -1695,9 +1698,9 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 if (tool.name === 'get_thread') {
                     const page = await runGetThread(tool, client, args, signal)
                     if (auth.kind === 'clerk' && routed) captureFollowUpResult(auth, routed, tool.name, args, page)
-                    if (POSTHOG_API_KEY && !page.isError && !args.pageToken && 'structuredContent' in page) {
+                    if (lookupClient && POSTHOG_API_KEY && !page.isError && !args.pageToken && 'structuredContent' in page) {
                         // Both arms measure the same successful first-page read. Never wait on analytics.
-                        void experiment?.read(client, page.structuredContent.threadId)
+                        void experiment?.read(lookupClient, page.structuredContent.threadId)
                     }
                     return page
                 }
@@ -1717,7 +1720,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     const { threadId, messageId } = result.structuredContent
                     let extra
                     if (isSend(tool.name) && threadId && messageId) extra = experiment.sent(tool.name)
-                    if (isMailList(tool.name) && !args.pageToken) extra = await experiment.listed(client, tool.name)
+                    if (isMailList(tool.name) && !args.pageToken) extra = await experiment.listed(client, tool.name, signal)
                     if (extra) return { ...result, ...structuredToolResult({ ...result.structuredContent, ...extra }) }
                 }
                 if (tool.name === 'delete_event' && result.structuredContent) {
