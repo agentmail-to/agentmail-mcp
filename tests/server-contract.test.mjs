@@ -52,7 +52,7 @@ const coreTools = [
   'list_credentials',
   'get_credential',
   'create_credential',
-  'proxy_request',
+  'proxy_with_credential',
   'list_browsers',
   'get_browser',
   'create_browser',

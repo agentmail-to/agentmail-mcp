@@ -247,7 +247,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         ]
         const { call, requests } = await setup(t, mode, ['credential_create', 'credential_use'], () => replies.shift()())
         const create = ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/]
-        const proxy = ['proxy_request', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/]
+        const proxy = ['proxy_with_credential', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/]
         for (const [name, args, guidance] of [create, create, proxy, proxy]) {
             const failed = await call(name, args)
             assert.equal(failed.isError, true, name)
@@ -259,13 +259,13 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
     })
 
-    test(`credential_use allows only proxy_request on ${mode.pin ?? mode}`, async t => {
+    test(`credential_use allows only proxy_with_credential on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['credential_use'], vaultResponse)
-        assert.deepEqual(names, ['proxy_request'])
+        assert.deepEqual(names, ['proxy_with_credential'])
         for (const [scope, prefix] of scopes) {
             const args = { ...scope, credentialId: 'portal' }
             const payload = { url: origin + '/items', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
-            const proxied = await call('proxy_request', { ...args, ...payload })
+            const proxied = await call('proxy_with_credential', { ...args, ...payload })
             assert.deepEqual(proxied.structuredContent, { status: 201, body: 'created', bodyEncoding: 'utf8' })
             assert.doesNotMatch(JSON.stringify(proxied), /private-/)
             const proxy = requests.shift()
@@ -273,7 +273,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.deepEqual(await proxy.request.json(), payload)
         }
         for (const args of [{ url: origin, body: 'bad' }, { url: 'http://example.com' }, { url: origin, credentialId: '..' }]) {
-            assert.equal((await call('proxy_request', { credentialId: 'portal', ...args })).isError, true)
+            assert.equal((await call('proxy_with_credential', { credentialId: 'portal', ...args })).isError, true)
         }
         assert.equal(requests.length, 0)
     })

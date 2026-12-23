@@ -59,7 +59,7 @@ function recovery(name: string, result: unknown) {
         }
         case 'create_credential':
             return 'The vault may have created the credential. Check list_credentials or ask the user to verify.'
-        case 'proxy_request':
+        case 'proxy_with_credential':
             return 'The destination may have processed the request. Verify the outcome at the destination.'
         default:
             return 'The operation may have completed. Verify the outcome first.'
