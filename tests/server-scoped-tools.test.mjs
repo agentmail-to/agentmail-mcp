@@ -152,17 +152,6 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         assert.deepEqual(await requests.shift().request.json(), {})
         for (const durationMinutes of [7, 8]) {
             const failed = await call('create_browser', { durationMinutes })
-        const replies = [
-            () => Response.json({ message: 'private-error' }, { status: 503 }),
-            () => { throw new Error('private-network-error') },
-            () => Response.json({ message: 'private-error' }, { status: 408 }),
-            () => Response.json({ body: 'private-incomplete' }),
-        ]
-        const { call, requests } = await setup(t, mode, ['credential_create', 'credential_use'], () => replies.shift()())
-        const create = ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/]
-        const proxy = ['proxy_request', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/]
-        for (const [name, args, guidance] of [create, create, proxy, proxy]) {
-            const failed = await call(name, args)
             assert.equal(failed.isError, true)
             assert.match(failed.content[0].text, /may have started.*list_browsers/)
             assert.doesNotMatch(JSON.stringify(failed), /private-/)
