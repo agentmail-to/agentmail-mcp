@@ -33,6 +33,8 @@ export class InputError extends Error {}
 // fields. Replace them before they reach either MCP content or server logs.
 function safeError(error: unknown) {
     if (error instanceof InputError) return error
+    if (error instanceof z.ZodError) return new Error('Unexpected AgentMail response. Check the resource state before retrying.')
+    if (error instanceof Error && error.name === 'AbortError') return new Error('AgentMail request cancelled.')
     if (!(error instanceof AgentMailError) || !error.statusCode) return new Error('The AgentMail request failed.')
     const status = error.statusCode
     const guidance: Record<number, string> = {

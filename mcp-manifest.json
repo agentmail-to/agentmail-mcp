@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:6d490a6bf1ddcb6f05ce1ea2a75b2332f6b56514eff4c104301cd1e19b920fe3",
+  "digest": "sha256:ffdd95ccf26b78d1de41c0e16cce93e7dc3eb9dd11aff2ecd3acb15f623b4886",
   "tools": [
     {
       "name": "list_inboxes",
@@ -8819,13 +8819,7 @@
                 },
                 "status": {
                   "type": "string",
-                  "enum": [
-                    "starting",
-                    "active",
-                    "stopped",
-                    "expired"
-                  ],
-                  "description": "Current session state. Stopped and expired sessions cannot be restarted."
+                  "description": "Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart."
                 },
                 "stealth": {
                   "description": "Whether the session uses a randomized device profile.",
@@ -8932,13 +8926,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "starting",
-              "active",
-              "stopped",
-              "expired"
-            ],
-            "description": "Current session state. Stopped and expired sessions cannot be restarted."
+            "description": "Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart."
           },
           "stealth": {
             "description": "Whether the session uses a randomized device profile.",
@@ -8974,7 +8962,7 @@
     {
       "name": "create_browser",
       "title": "Create Browser",
-      "description": "Start a hosted browser session. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. After a timeout, check list_browsers before retrying.",
+      "description": "Start a hosted browser session. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying.",
       "inputSchema": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9049,13 +9037,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "starting",
-              "active",
-              "stopped",
-              "expired"
-            ],
-            "description": "Current session state. Stopped and expired sessions cannot be restarted."
+            "description": "Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart."
           },
           "stealth": {
             "description": "Whether the session uses a randomized device profile.",
@@ -9153,13 +9135,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "starting",
-              "active",
-              "stopped",
-              "expired"
-            ],
-            "description": "Current session state. Stopped and expired sessions cannot be restarted."
+            "description": "Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart."
           },
           "stealth": {
             "description": "Whether the session uses a randomized device profile.",

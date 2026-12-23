@@ -43,6 +43,9 @@ async function setup(t, mode, permissions) {
             return Response.json({ count: 1, credentials: [credential], next_page_token: 'more' })
         }
         if (url.pathname.includes('/credentials/')) return Response.json(credential)
+        if (request.method === 'POST' && (await request.clone().text()) === '{}') {
+            return Response.json({ ...browser, status: 'provisioning' })
+        }
         if (request.method === 'PATCH') return Response.json({ ...browser, status: 'stopped' })
         if (request.method === 'GET' && url.pathname.endsWith('/browsers')) {
             return Response.json({ count: 1, browsers: [browser], next_page_token: 'more' })
@@ -137,6 +140,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
         const defaults = await call('create_browser', {})
         assert.equal(defaults.isError, false, JSON.stringify(defaults))
+        assert.equal(defaults.structuredContent.status, 'provisioning', 'a new upstream status must not cause a second paid create')
         assert.doesNotMatch(JSON.stringify(defaults), /private-/)
         assert.deepEqual(await requests.shift().request.json(), {})
         assert.equal((await call('create_browser', { inboxId, podId })).isError, true)

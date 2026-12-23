@@ -7,7 +7,7 @@ const browserId = z.uuid().describe('Session identifier returned by list_browser
 const browser = {
     ...owner,
     browserId,
-    status: status.describe('Current session state. Stopped and expired sessions cannot be restarted.'),
+    status: z.string().describe('Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart.'),
     stealth: z.boolean().optional().describe('Whether the session uses a randomized device profile.'),
     proxy: z.boolean().optional().describe('Whether traffic is routed through a residential proxy.'),
     stoppedAt: z.string().optional().describe('UTC timestamp when the session was stopped.'),
@@ -69,7 +69,7 @@ const get = scopedTool({
 const create = scopedTool({
     name: 'create_browser',
     title: 'Create Browser',
-    description: 'Start a hosted browser session. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. After a timeout, check list_browsers before retrying.',
+    description: 'Start a hosted browser session. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
         ...scope,
