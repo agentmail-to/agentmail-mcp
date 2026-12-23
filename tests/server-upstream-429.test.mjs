@@ -120,6 +120,8 @@ for (const [name, args] of calls) {
             assert.ok(text.includes(rampBody.message), `API message missing from: ${text}`)
             assert.ok(text.includes(rampBody.fix), `API fix missing from: ${text}`)
             assert.match(text, /HTTP 429/)
+            assert.match(text, /Retry-After: 3000 seconds/)
+            assert.match(text, /limit_exceeded/)
         })
     })
 }
@@ -127,12 +129,38 @@ for (const [name, args] of calls) {
 test('get_thread, the hand-written path with its own request options on the same client, surfaces the cap too', async (t) => {
     await withServer(t, async (port) => {
         const text = errorText(await callTool(port, 'get_thread', { inboxId: 'agent@example.com', threadId: 'thread_1' }))
-        // This path reports through toolFailure, which prints the SDK's own
-        // "Status code / Body" message rather than the toolkit's one-line
-        // rendering, so the body is checked for its fields rather than a format.
         assert.ok(text.includes(rampBody.message), `API message missing from: ${text}`)
         assert.ok(text.includes(rampBody.fix), `API fix missing from: ${text}`)
         assert.match(text, /429/)
+    })
+})
+
+test('a taken inbox returns suggestions without a misleading permissions hint or raw error logs', async (t) => {
+    const logs = []
+    t.mock.method(console, 'error', (...args) => logs.push(args))
+    upstreamReply = {
+        status: 403,
+        body: {
+            name: 'IsTakenError', code: 'resource_taken', message: 'Inbox is taken',
+            suggestions: ['team42@agentmail.to', 'team43@agentmail.to'], internal: 'private-debug',
+        },
+    }
+    await withServer(t, async (port) => {
+        const text = errorText(await callTool(port, 'create_inbox', { username: 'team' }))
+        assert.match(text, /Inbox is taken.*HTTP 403.*resource_taken/)
+        assert.match(text, /team42@agentmail.to, team43@agentmail.to/)
+        assert.doesNotMatch(text, /permission|private-debug/)
+        assert.doesNotMatch(JSON.stringify(logs), /private-debug|team42/)
+    })
+})
+
+test('get_thread omits SDK exception bodies and caps long API messages', async (t) => {
+    upstreamReply = { status: 400, body: { code: 'validation_error', message: 'Invalid thread ' + 'x'.repeat(5000), raw: 'private-body' } }
+    await withServer(t, async (port) => {
+        const text = errorText(await callTool(port, 'get_thread', { inboxId: 'agent@example.com', threadId: 'thread_1' }))
+        assert.match(text, /Invalid thread.*HTTP 400.*validation_error/)
+        assert.doesNotMatch(text, /private-body|Status code|Body:/)
+        assert.ok(text.length < 2100)
     })
 })
 

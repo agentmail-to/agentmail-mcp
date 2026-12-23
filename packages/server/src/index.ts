@@ -50,6 +50,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
+import { ToolApiError, ToolResponse } from './api-errors.js'
 import { browserTools } from './browser-tools.js'
 import { credentialTools } from './credential-tools.js'
 import { credentialActions } from './credential-actions.js'
@@ -963,17 +964,12 @@ export async function oauthClientName(
  * reaches it. With no retries the error body comes straight back, and it
  * says when a retry can succeed; the MCP client decides whether to make one.
  */
-function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userAgent?: string, onStatus?: (status: number) => void): AgentMailClient {
+function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userAgent?: string, api = new ToolResponse()): AgentMailClient {
     const request = fetchBoundTo(signal)
     return new AgentMailClient({
         environment: apiEndpointFor(region),
         apiKey,
-        // create_event makes one API request. Preserve its status before the toolkit unwraps the body.
-        fetch: onStatus ? async (input, init) => {
-            const response = await (request ?? fetch)(input, init)
-            onStatus(response.status)
-            return response
-        } : request,
+        fetch: async (input, init) => api.observe(await (request ?? fetch)(input, init), apiKey),
         maxRetries: 0,
         headers: relayHeaders(userAgent),
     })
@@ -982,10 +978,11 @@ function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userA
 /** Build an AgentMailClient backed by the resolved console JWT (see above). */
 async function buildClientFromClerkUser(
     auth: Extract<AuthSource, { kind: 'clerk' }>,
-    signal?: AbortSignal
+    signal: AbortSignal,
+    api: ToolResponse
 ): Promise<AgentMailClient> {
     const { jwt, region } = await resolveClerkConsoleJwt(auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt)
-    return buildClient(jwt, region, signal, auth.userAgent)
+    return buildClient(jwt, region, signal, auth.userAgent, api)
 }
 
 /**
@@ -1017,8 +1014,8 @@ function fetchBoundTo(signal: AbortSignal | undefined): typeof fetch | undefined
 /**
  * Build an AgentMailClient from a raw API key (legacy path).
  */
-function buildClientFromApiKey(auth: Extract<AuthSource, { kind: 'apiKey' }>, signal?: AbortSignal): AgentMailClient {
-    return buildClient(auth.apiKey, apiKeyRegion(auth.apiKey), signal, auth.userAgent)
+function buildClientFromApiKey(auth: Extract<AuthSource, { kind: 'apiKey' }>, signal: AbortSignal, api: ToolResponse): AgentMailClient {
+    return buildClient(auth.apiKey, apiKeyRegion(auth.apiKey), signal, auth.userAgent, api)
 }
 
 /**
@@ -1232,9 +1229,10 @@ function withInboxHint(name: string, args: Record<string, unknown>, result: Tool
 // change to the error contract (redaction, request ids) lands everywhere.
 const toolFailure = (name: string, error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
-    console.error(`[mcp] tool ${name} failed:`, error)
+    const status = error instanceof ToolApiError ? error.status : undefined
+    console.error(`[mcp] tool ${name} failed`, { status })
     return {
-        content: [{ type: 'text' as const, text: `Error: ${message}` }],
+        content: [{ type: 'text' as const, text: status ? message : `Error: ${message}` }],
         isError: true,
     }
 }
@@ -1654,7 +1652,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             let routed: ToolOrganization | undefined
             let experiment: ReturnType<typeof followUpExperiment> | undefined
             let lookupClient: AgentMailClient | undefined
-            let createStatus: number | undefined
+            const api = new ToolResponse(args)
             let result: ToolResult
             try {
                 let client: AgentMailClient
@@ -1691,20 +1689,17 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                             }
                         )
                     }
-                    const onStatus = tool.name === 'create_event' && POSTHOG_API_KEY
-                        ? (status: number) => { createStatus = status }
-                        : undefined
-                    client = buildClient(jwt, region, signal, auth.userAgent, onStatus)
+                    client = buildClient(jwt, region, signal, auth.userAgent, api)
                     // The SDK aborts `signal` once the response is sent, and this lookup runs after that.
                     if (experiment && tool.name === 'get_thread') lookupClient = buildClient(jwt, region, undefined, auth.userAgent)
                 } else if (auth.kind === 'apiKey') {
-                    client = buildClientFromApiKey(auth, signal)
+                    client = buildClientFromApiKey(auth, signal, api)
                 } else {
                     return noAuthMessage
                 }
 
                 if ('execute' in tool) {
-                    const payload = await tool.execute(client, args, value => normalizeToolResult(value, true))
+                    const payload = await tool.execute(client, args, value => normalizeToolResult(value, true), api)
                     return { ...structuredToolResult(payload), isError: false }
                 }
 
@@ -1728,7 +1723,9 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     const { followUpOrigin: _origin, ...eventArgs } = args
                     toolArgs = eventArgs
                 }
-                result = withInboxHint(tool.name, args, await staticToolkit.invoke(tool.name, client, toolArgs, { signal }))
+                const invoked = await staticToolkit.invoke(tool.name, client, toolArgs, { signal })
+                if (invoked.isError && api.error) throw api.error
+                result = withInboxHint(tool.name, args, invoked)
                 if (experiment && !result.isError && result.structuredContent) {
                     const { threadId, messageId } = result.structuredContent
                     let extra
@@ -1741,11 +1738,11 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     return { ...result, structuredContent, content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }] }
                 }
             } catch (error) {
-                result = withInboxHint(tool.name, args, toolFailure(tool.name, error))
+                result = withInboxHint(tool.name, args, toolFailure(tool.name, api.error ?? error))
             }
             if (tool.name === 'get_agenda' && auth.kind === 'clerk' && routed) captureAgendaResult(auth, routed, args, result)
             if (tool.name === 'create_event' && auth.kind === 'clerk' && routed) {
-                captureFollowUpResult(auth, routed, tool.name, args, result, createStatus, experiment)
+                captureFollowUpResult(auth, routed, tool.name, args, result, api.status, experiment)
             }
             return result
         })
@@ -1955,11 +1952,12 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                         clerk_organization_id: auth.clerkOrgId,
                         mcp_user_agent: auth.userAgent,
                     })
+                const api = new ToolResponse()
                 try {
                     // The address is optional: without the email scope it is not looked up, and a
                     // Clerk failure leaves the agent to ask for it rather than failing the tool.
                     const [client, userEmail] = await Promise.all([
-                        buildClientFromClerkUser(auth, ctx.mcpReq.signal),
+                        buildClientFromClerkUser(auth, ctx.mcpReq.signal, api),
                         auth.emailScope
                             ? boundedClerkCall('getUser', () => clerkClient.users.getUser(auth.clerkUserId)).then(
                                   (user) => user.primaryEmailAddress?.emailAddress,
@@ -1984,7 +1982,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     return structuredToolResult(structuredContent)
                 } catch (error) {
                     captureGetStarted({ outcome: 'failed' })
-                    return toolFailure('get_started', error)
+                    return toolFailure('get_started', api.error ?? error)
                 }
             }
         )

@@ -242,9 +242,45 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         assert.equal(requests.length, 1)
     })
 
+    test(`browser plan denials surface the API remedy and quota on ${mode.pin ?? mode}`, async t => {
+        const { call } = await setup(t, mode, ['browser_create'], async (_, request) => {
+            if ((await request.json()).proxy) return Response.json({
+                name: 'ForbiddenError', code: 'forbidden', message: 'Proxy browsers are not included in this plan',
+                fix: 'Create the browser without proxy.', live_url: browser.live_url,
+            }, { status: 403 })
+            return Response.json({
+                name: 'LimitExceededError', code: 'limit_exceeded', resource: 'browser_time', limit: 3600,
+                message: 'Browser time limit exceeded', fix: 'Ask for duration_minutes of 2 or less, or wait.',
+                docs: 'https://docs.agentmail.to/errors#limit_exceeded',
+            }, { status: 403, headers: { 'x-agentmail-remaining': '120', 'set-cookie': 'private-session' } })
+        })
+        const [plan, quota] = await Promise.all([call('create_browser', { proxy: true }), call('create_browser', { durationMinutes: 5 })])
+        assert.equal(plan.isError, true)
+        assert.equal(quota.isError, true)
+        assert.match(plan.content[0].text, /Proxy browsers are not included.*HTTP 403.*forbidden.*without proxy/)
+        const text = quota.content[0].text
+        assert.match(text, /limit_exceeded.*duration_minutes of 2 or less.*browser_time.*limit: 3600.*remaining: 120/)
+        assert.ok(text.includes('https://docs.agentmail.to/errors#limit_exceeded'))
+        assert.doesNotMatch(JSON.stringify([plan, quota]), /private-|permission|may have started/)
+    })
+
+    test(`credential validation errors keep field guidance without secrets on ${mode.pin ?? mode}`, async t => {
+        const logs = []
+        t.mock.method(console, 'error', (...args) => logs.push(args))
+        const { call } = await setup(t, mode, ['credential_create'], () => Response.json({
+            code: 'validation_error', message: 'Request validation failed', fix: 'Check the seed.',
+            errors: [{ path: ['seed'], message: 'Expected base32, got private-seed', input: 'private-input' }],
+            debug: 'private-error',
+        }, { status: 400 }))
+        const result = await call('create_credential', { credential: { type: 'totp', origins: [origin], seed: 'private-seed' } })
+        assert.equal(result.isError, true)
+        assert.match(result.content[0].text, /validation_error.*Check the seed.*seed: Expected base32/)
+        assert.doesNotMatch(JSON.stringify([result, logs]), /private-|may have created/)
+    })
+
     test(`ambiguous credential outcomes warn against retries on ${mode.pin ?? mode}`, async t => {
         const replies = [
-            () => Response.json({ message: 'private-error' }, { status: 503 }),
+            () => Response.json({ code: 'service_unavailable', message: 'Vault unavailable', debug: 'private-error' }, { status: 503 }),
             () => { throw new Error('private-network-error') },
             () => Response.json({ message: 'private-error' }, { status: 408 }),
             () => Response.json({ body: 'private-incomplete' }),
@@ -257,6 +293,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(failed.isError, true, name)
             assert.match(failed.content[0].text, /Do not retry automatically/)
             assert.match(failed.content[0].text, guidance)
+            if (replies.length === 3) assert.match(failed.content[0].text, /Vault unavailable.*HTTP 503/)
             assert.doesNotMatch(JSON.stringify(failed), /private-/)
             assert.equal(requests.length, 1, name)
             requests.shift()
