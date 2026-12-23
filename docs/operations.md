@@ -231,6 +231,17 @@ identity request per authenticated list plus OAuth credential resolution. Monito
 latency, API throttling and Clerk load during rollout. The server does not cache grants across
 requests because access profiles and the selected organization can change independently of a token.
 
+### Renaming or removing a tool
+
+Keep the old name in `tools/list` until ChatGPT offers the replacement. ChatGPT gives its model a
+stored copy of the catalog that can be months old. Before each call it checks the live `tools/list`
+and refuses a missing name with `MCP tool <name> was not returned by tools/list`, so accepting the
+old name on a direct call does not help. A changed description or schema does not block a call.
+
+To see the stored copy, open a temporary ChatGPT chat, mention `@AgentMail` and ask for its tool
+names without calling any. Text in tool results reaches ChatGPT at once, so it should only name
+tools in that copy.
+
 ## Protocol fast path
 
 For 2025-era requests the server snapshots the SDK's initialization response and serialized
