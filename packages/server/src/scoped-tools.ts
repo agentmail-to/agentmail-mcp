@@ -33,7 +33,7 @@ export class InputError extends Error {}
 // fields. Replace them before they reach either MCP content or server logs.
 function safeError(error: unknown) {
     if (error instanceof InputError) return error
-    if (error instanceof z.ZodError) return new Error('Unexpected AgentMail response. Check the resource state before retrying.')
+    if (error instanceof z.ZodError) return new Error('Unexpected AgentMail response.')
     if (error instanceof Error && error.name === 'AbortError') return new Error('AgentMail request cancelled.')
     if (!(error instanceof AgentMailError) || !error.statusCode) return new Error('The AgentMail request failed.')
     const status = error.statusCode
@@ -46,6 +46,29 @@ function safeError(error: unknown) {
         429: 'The request reached a usage or rate limit.',
     }
     return new Error(`AgentMail returned HTTP ${status}. ${guidance[status] ?? 'The operation failed.'}`)
+}
+
+// A lost or malformed response can follow a successful write. Never echo
+// arguments or upstream errors, even when suggesting how to verify the result.
+function recovery(name: string, result: unknown) {
+    switch (name) {
+        case 'create_browser': {
+            const known = z.object({ browserId: z.uuid() }).safeParse(result)
+            const target = known.success ? ' ' + known.data.browserId : ''
+            return `Browser${target} may have started. Check list_browsers for starting and active sessions or ask the user to verify.`
+        }
+        case 'create_credential':
+        case 'register_passkey':
+            return 'The vault may have created the credential. Check list_credentials or ask the user to verify.'
+        case 'proxy_with_credential':
+            return 'The destination may have processed the request. Verify the outcome at the destination.'
+        case 'sign_with_credential':
+            return 'The vault may have signed the message. Confirm with the user before signing again.'
+        case 'assert_passkey':
+            return 'The vault may have issued an assertion. Verify the sign-in state and request a fresh challenge if needed.'
+        default:
+            return 'The operation may have completed. Verify the outcome first.'
+    }
 }
 
 export function scopedTool<T extends z.ZodRawShape>(definition: {
@@ -64,20 +87,18 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
         ...config,
         async execute(client: AgentMailClient, args: Record<string, unknown>, normalize: (value: unknown) => unknown) {
             if (args.podId !== undefined && args.inboxId !== undefined) throw new InputError('Choose either podId or inboxId.')
+            const parsed = input.safeParse(args)
+            if (!parsed.success) throw new InputError('Check the tool arguments.')
             let result: unknown
             try {
-                result = await call(client, input.parse(args))
+                result = await call(client, parsed.data)
                 // Allowlist before producing both JSON text and structuredContent.
                 return output.parse(normalize(result))
             } catch (error) {
                 const failure = safeError(error)
                 const status = error instanceof AgentMailError ? error.statusCode : undefined
-                if (config.name === 'create_browser' && (!status || status === 408 || status >= 500)) {
-                    // A timeout or invalid response can follow a successful billable create.
-                    // Only a validated identifier may be copied into the recovery message.
-                    const known = z.object({ browserId: z.uuid() }).safeParse(result)
-                    const target = known.success ? ' ' + known.data.browserId : ''
-                    throw new Error(`${failure.message} Browser${target} may have started. Check list_browsers for starting and active sessions before retrying.`)
+                if (!config.annotations.idempotentHint && !(error instanceof InputError) && (!status || status === 408 || status >= 500)) {
+                    throw new Error(`${failure.message} Do not retry automatically. ${recovery(config.name, result)}`)
                 }
                 throw failure
             }

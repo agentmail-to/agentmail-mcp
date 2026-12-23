@@ -248,7 +248,8 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
         const denied = await call('create_credential', { name: 'denied', credential: { type: 'secret', value: 'private-value' } })
         assert.equal(denied.isError, true)
-        assert.doesNotMatch(JSON.stringify(denied), /private-/)
+        assert.match(denied.content[0].text, /403/)
+        assert.doesNotMatch(JSON.stringify(denied), /private-|may have created/)
         assert.equal(requests.length, 1)
         for (const input of [
             { type: 'secret' },
@@ -257,9 +258,36 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         ]) {
             const invalid = await call('create_credential', { credential: input })
             assert.equal(invalid.isError, true)
-            assert.doesNotMatch(JSON.stringify(invalid), /private-/)
+            assert.doesNotMatch(JSON.stringify(invalid), /private-|may have created/)
         }
         assert.equal(requests.length, 1)
+    })
+
+    test(`ambiguous credential outcomes warn against retries on ${mode.pin ?? mode}`, async t => {
+        const replies = [
+            () => Response.json({ message: 'private-error' }, { status: 503 }),
+            () => { throw new Error('private-network-error') },
+            () => Response.json({ message: 'private-error' }, { status: 408 }),
+            () => Response.json({ signature: 'private-incomplete' }),
+            () => Response.json({ message: 'private-error' }, { status: 502 }),
+        ]
+        const { call, requests } = await setup(t, mode, ['credential_create', 'credential_use'], () => replies.shift()())
+        const challenge = 'YWJj'
+        for (const [name, args, guidance] of [
+            ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/],
+            ['register_passkey', { origin, options: { challenge, rp: {}, user: { id: 'YWJj' } } }, /list_credentials/],
+            ['proxy_with_credential', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/],
+            ['sign_with_credential', { credentialId: 'portal', data: 'YWJj' }, /may have signed/],
+            ['assert_passkey', { origin, options: { challenge } }, /fresh challenge/],
+        ]) {
+            const failed = await call(name, args)
+            assert.equal(failed.isError, true, name)
+            assert.match(failed.content[0].text, /Do not retry automatically/)
+            assert.match(failed.content[0].text, guidance)
+            assert.doesNotMatch(JSON.stringify(failed), /private-/)
+            assert.equal(requests.length, 1, name)
+            requests.shift()
+        }
     })
 
     test(`use allows signing, proxying and passkey assertions without retrieval on ${mode.pin ?? mode}`, async t => {
