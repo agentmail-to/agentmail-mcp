@@ -152,6 +152,17 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         assert.deepEqual(await requests.shift().request.json(), {})
         for (const durationMinutes of [7, 8]) {
             const failed = await call('create_browser', { durationMinutes })
+        const replies = [
+            () => Response.json({ message: 'private-error' }, { status: 503 }),
+            () => { throw new Error('private-network-error') },
+            () => Response.json({ message: 'private-error' }, { status: 408 }),
+            () => Response.json({ body: 'private-incomplete' }),
+        ]
+        const { call, requests } = await setup(t, mode, ['credential_create', 'credential_use'], () => replies.shift()())
+        const create = ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/]
+        const proxy = ['proxy_request', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/]
+        for (const [name, args, guidance] of [create, create, proxy, proxy]) {
+            const failed = await call(name, args)
             assert.equal(failed.isError, true)
             assert.match(failed.content[0].text, /may have started.*list_browsers/)
             assert.doesNotMatch(JSON.stringify(failed), /private-/)
@@ -174,28 +185,11 @@ test('a browser without connection URLs returns metadata without invented links'
 })
 
 const origin = 'https://example.com'
-const passkey = {
-    id: 'site-id', rawId: 'site-id', type: 'public-key', authenticatorAttachment: 'platform',
-    clientExtensionResults: {}, response: { clientDataJSON: 'client-data', authenticatorData: 'auth-data' },
-}
 const scopes = [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]
 
 async function vaultResponse(url, request) {
     assert.equal(request.method, 'POST')
     const body = await request.json()
-    if (url.pathname.endsWith('/register')) return Response.json({
-        credential: { ...credential, type: 'passkey' },
-        registration: { ...passkey, clientExtensionResults: { credProps: { rk: true } }, response: {
-            ...passkey.response, attestationObject: 'attestation', publicKey: 'verification',
-            publicKeyAlgorithm: -7, transports: ['internal'],
-        } },
-    })
-    if (url.pathname.endsWith('/assert')) return Response.json({
-        credential_id: 'id1', assertion: { ...passkey, response: { ...passkey.response, signature: 'proof' } },
-    })
-    if (url.pathname.endsWith('/sign')) return Response.json({
-        type: 'signing_key', algorithm: 'ED25519', signature: 'c2ln', version: 2, private_key: 'private-value',
-    })
     if (url.pathname.endsWith('/proxy')) return Response.json({
         status: 201, headers: { 'set-cookie': 'private-session' }, body: 'created', body_encoding: 'utf8',
     })
@@ -209,9 +203,9 @@ async function vaultResponse(url, request) {
 }
 
 for (const mode of ['legacy', { pin: '2026-07-28' }]) {
-    test(`creation and passkey registration are scoped and return no imported values on ${mode.pin ?? mode}`, async t => {
+    test(`credential creation is scoped and returns no imported values on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['credential_create'], vaultResponse)
-        assert.deepEqual(names, ['create_credential', 'register_passkey'])
+        assert.deepEqual(names, ['create_credential'])
         for (const [scope, prefix] of scopes) {
             for (const input of [
                 { type: 'password', user: { name: 'private-login' }, origins: [origin] },
@@ -237,14 +231,6 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
                 }
                 assert.deepEqual(await request.json(), expected)
             }
-            const options = { challenge: 'YWJj', user: { id: 'YWJj', displayName: 'Example' }, rp: { id: 'example.com' }, extensions: { credProps: true } }
-            const registered = await call('register_passkey', { ...scope, origin, options })
-            assert.equal(registered.structuredContent?.registration.response.clientDataJSON, 'client-data', JSON.stringify(registered))
-            assert.deepEqual(registered.structuredContent.registration.clientExtensionResults, { credProps: { rk: true } })
-            assert.doesNotMatch(JSON.stringify(registered), /private-/)
-            const { url, request } = requests.shift()
-            assert.equal(url.pathname, prefix + '/credentials/register')
-            assert.deepEqual(await request.json(), { origin, options })
         }
         const denied = await call('create_credential', { name: 'denied', credential: { type: 'secret', value: 'private-value' } })
         assert.equal(denied.isError, true)
@@ -268,18 +254,12 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             () => Response.json({ message: 'private-error' }, { status: 503 }),
             () => { throw new Error('private-network-error') },
             () => Response.json({ message: 'private-error' }, { status: 408 }),
-            () => Response.json({ signature: 'private-incomplete' }),
-            () => Response.json({ message: 'private-error' }, { status: 502 }),
+            () => Response.json({ body: 'private-incomplete' }),
         ]
         const { call, requests } = await setup(t, mode, ['credential_create', 'credential_use'], () => replies.shift()())
-        const challenge = 'YWJj'
-        for (const [name, args, guidance] of [
-            ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/],
-            ['register_passkey', { origin, options: { challenge, rp: {}, user: { id: 'YWJj' } } }, /list_credentials/],
-            ['proxy_with_credential', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/],
-            ['sign_with_credential', { credentialId: 'portal', data: 'YWJj' }, /may have signed/],
-            ['assert_passkey', { origin, options: { challenge } }, /fresh challenge/],
-        ]) {
+        const create = ['create_credential', { credential: { type: 'secret', value: 'private-value' } }, /list_credentials/]
+        const proxy = ['proxy_request', { credentialId: 'portal', url: origin, method: 'POST' }, /destination may have processed/]
+        for (const [name, args, guidance] of [create, create, proxy, proxy]) {
             const failed = await call(name, args)
             assert.equal(failed.isError, true, name)
             assert.match(failed.content[0].text, /Do not retry automatically/)
@@ -290,34 +270,21 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
     })
 
-    test(`use allows signing, proxying and passkey assertions without retrieval on ${mode.pin ?? mode}`, async t => {
+    test(`credential_use allows only proxy_request on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['credential_use'], vaultResponse)
-        assert.deepEqual(names, ['assert_passkey', 'proxy_with_credential', 'sign_with_credential'])
+        assert.deepEqual(names, ['proxy_request'])
         for (const [scope, prefix] of scopes) {
             const args = { ...scope, credentialId: 'portal' }
-            const signed = await call('sign_with_credential', { ...args, data: 'YWJj' })
-            assert.equal(signed.structuredContent?.signature, 'c2ln', JSON.stringify(signed))
-            assert.doesNotMatch(JSON.stringify(signed), /private-/)
-            const sign = requests.shift()
-            assert.equal(sign.url.pathname, prefix + '/credentials/portal/sign')
-            assert.deepEqual(await sign.request.json(), { data: 'YWJj' })
             const payload = { url: origin + '/items', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
-            const proxied = await call('proxy_with_credential', { ...args, ...payload })
+            const proxied = await call('proxy_request', { ...args, ...payload })
             assert.deepEqual(proxied.structuredContent, { status: 201, body: 'created', bodyEncoding: 'utf8' })
             assert.doesNotMatch(JSON.stringify(proxied), /private-/)
             const proxy = requests.shift()
             assert.equal(proxy.url.pathname, prefix + '/credentials/portal/proxy')
             assert.deepEqual(await proxy.request.json(), payload)
-            const options = { challenge: 'YWJj', rpId: 'example.com', allowCredentials: [{ id: 'site-id', type: 'public-key' }] }
-            const signedIn = await call('assert_passkey', { ...args, origin, options })
-            assert.equal(signedIn.structuredContent?.assertion.response.clientDataJSON, 'client-data', JSON.stringify(signedIn))
-            assert.deepEqual(signedIn.structuredContent.assertion.clientExtensionResults, {})
-            const assertion = requests.shift()
-            assert.equal(assertion.url.pathname, prefix + '/credentials/assert')
-            assert.deepEqual(await assertion.request.json(), { credential_id: 'portal', origin, options })
         }
         for (const args of [{ url: origin, body: 'bad' }, { url: 'http://example.com' }, { url: origin, credentialId: '..' }]) {
-            assert.equal((await call('proxy_with_credential', { credentialId: 'portal', ...args })).isError, true)
+            assert.equal((await call('proxy_request', { credentialId: 'portal', ...args })).isError, true)
         }
         assert.equal(requests.length, 0)
     })

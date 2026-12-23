@@ -58,14 +58,9 @@ function recovery(name: string, result: unknown) {
             return `Browser${target} may have started. Check list_browsers for starting and active sessions or ask the user to verify.`
         }
         case 'create_credential':
-        case 'register_passkey':
             return 'The vault may have created the credential. Check list_credentials or ask the user to verify.'
-        case 'proxy_with_credential':
+        case 'proxy_request':
             return 'The destination may have processed the request. Verify the outcome at the destination.'
-        case 'sign_with_credential':
-            return 'The vault may have signed the message. Confirm with the user before signing again.'
-        case 'assert_passkey':
-            return 'The vault may have issued an assertion. Verify the sign-in state and request a fresh challenge if needed.'
         default:
             return 'The operation may have completed. Verify the outcome first.'
     }
