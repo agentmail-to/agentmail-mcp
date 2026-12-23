@@ -52,6 +52,7 @@ import type http from 'node:http'
 import { z } from 'zod'
 import { browserTools } from './browser-tools.js'
 import { credentialTools } from './credential-tools.js'
+import { credentialActions } from './credential-actions.js'
 import { calendarToolListings, calendarToolSchema } from './calendar-tools.js'
 import { listSearchSchema, listSearchTools, searchArgumentError } from './list-search.js'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
@@ -1188,7 +1189,7 @@ const STATIC_TOOLS = toolkitTools
 
 const TOOL_LISTINGS = [
     ...STATIC_TOOLS.flatMap(calendarToolListings),
-    ...[...credentialTools, ...browserTools].map(tool => [tool.name, tool] as const),
+    ...[...credentialTools, ...credentialActions, ...browserTools].map(tool => [tool.name, tool] as const),
 ]
 
 // The two places new accounts stall (request logs, November 2026): the agent lists inboxes, finds

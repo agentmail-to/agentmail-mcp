@@ -48,20 +48,29 @@ const list = scopedTool({
     },
 })
 
+export const credentialId = z.string().max(256).regex(/^(?!\.{1,2}$)[A-Za-z0-9._~-]+$/).describe('ID from list_credentials or the caller-defined key in the selected scope.')
+export const credentialDetail = {
+    ...credential,
+    publicKey: z.object({
+        algorithm: z.string().describe('Algorithm used for signing.'),
+        jwk: z.object({
+            kty: z.string().describe('Key type used to verify signatures.'),
+            crv: z.string().describe('Curve used by this verification key.'),
+            x: z.string().describe('Public key coordinate encoded in base64url.'),
+            y: z.string().optional().describe('Second coordinate for an elliptic curve key when applicable.'),
+        }).describe('Public verification key in JSON Web Key format.'),
+    }).optional().describe('Public verification material for a signing key or passkey.'),
+    version: z.int().describe('Current revision of the stored credential.'),
+    lastUsedAt: z.string().optional().describe('UTC timestamp of the most recent use, if recorded.'),
+}
+
 const get = scopedTool({
     name: 'get_credential',
     title: 'Get Credential',
     description: 'Inspect one vault entry by ID or scoped key. Returns metadata only, including version and last use. Never returns passwords, secret values or one-time codes.',
     annotations: readOnly,
-    inputSchema: {
-        ...scope,
-        credentialId: z.string().max(256).regex(/^(?!\.{1,2}$)[A-Za-z0-9._~-]+$/).describe('ID from list_credentials or the caller-defined key in the selected scope.'),
-    },
-    outputSchema: {
-        ...credential,
-        version: z.int().describe('Current revision of the stored credential.'),
-        lastUsedAt: z.string().optional().describe('UTC timestamp of the most recent use, if recorded.'),
-    },
+    inputSchema: { ...scope, credentialId },
+    outputSchema: credentialDetail,
     async call(client, { inboxId, podId, credentialId }) {
         if (inboxId) return client.inboxes.credentials.get(inboxId, credentialId)
         if (podId) return client.pods.credentials.get(podId, credentialId)

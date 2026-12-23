@@ -51,6 +51,11 @@ const coreTools = [
   // the app tools outright, with no aliases.
   'list_credentials',
   'get_credential',
+  'create_credential',
+  'register_passkey',
+  'sign_with_credential',
+  'proxy_with_credential',
+  'assert_passkey',
   'list_browsers',
   'get_browser',
   'create_browser',

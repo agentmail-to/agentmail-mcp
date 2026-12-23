@@ -48,6 +48,11 @@ export const toolPermissions = {
 
     list_credentials: 'credential_read',
     get_credential: 'credential_read',
+    create_credential: 'credential_create',
+    register_passkey: 'credential_create',
+    sign_with_credential: 'credential_use',
+    proxy_with_credential: 'credential_use',
+    assert_passkey: 'credential_use',
     list_browsers: 'browser_read',
     get_browser: 'browser_read',
     create_browser: 'browser_create',
