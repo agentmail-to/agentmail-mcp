@@ -33,12 +33,12 @@ const coreTools = [
   // routes run behind the same authorizer as mail, and the calendar
   // permissions follow the message ones: a console JWT holds them unless the
   // organization's content-deny policy denies them, which answers 403.
-  'get_agenda',
+  'list_events',
   'get_event',
   'create_event',
   'update_event',
   'delete_event',
-  'respond_to_invitation',
+  'respond_to_event',
   'get_calendar',
   'update_calendar',
   // auth_me is deliberately absent: excluded from the hosted catalog only
@@ -100,7 +100,7 @@ test('get_thread exposes backward message pagination', () => {
 })
 
 test('tools that can email external recipients keep their confirmation hints', () => {
-  for (const name of ['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_invitation']) {
+  for (const name of ['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_event']) {
     const { annotations } = manifest.tools.find((tool) => tool.name === name)
     assert.equal(annotations.destructiveHint, true, `${name} destructiveHint`)
     assert.equal(annotations.openWorldHint, true, `${name} openWorldHint`)
@@ -115,5 +115,7 @@ test('delete_event leaves out the internal deletionId', () => {
 
 test('every API tool in the contract has an explicit discovery permission', async () => {
   const { toolPermissions } = await import('../packages/server/build/tool-permissions.js')
+  assert.equal(toolPermissions.list_events, 'calendar_event_read')
+  assert.equal(toolPermissions.respond_to_event, 'calendar_event_update')
   assert.deepEqual(Object.keys(toolPermissions).sort(), [...coreTools, 'get_started'].sort())
 })

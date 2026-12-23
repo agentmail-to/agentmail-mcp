@@ -27,12 +27,12 @@ export const toolPermissions = {
     send_draft: 'draft_send',
     delete_draft: 'draft_delete',
 
-    get_agenda: 'calendar_event_read',
+    list_events: 'calendar_event_read',
     get_event: 'calendar_event_read',
     create_event: 'calendar_event_create',
     update_event: 'calendar_event_update',
     delete_event: 'calendar_event_delete',
-    respond_to_invitation: 'calendar_event_update',
+    respond_to_event: 'calendar_event_update',
     get_calendar: 'calendar_read',
     update_calendar: 'calendar_update',
 

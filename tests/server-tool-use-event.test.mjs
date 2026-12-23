@@ -91,7 +91,7 @@ test('an OAuth user\'s tool calls are reported once a day per tool, and API-key 
     }
 })
 
-test('get_agenda reports every routed OAuth result without leaking calendar data', async (t) => {
+test('list_events reports every routed OAuth result without leaking calendar data', async (t) => {
     t.mock.method(clerkClient.users, 'getOrganizationMembershipList', async () => ({
         data: [{ organization: { id: 'org_agenda', name: 'Test', publicMetadata: { internalOrgId: 'internal_agenda' } } }],
     }))
@@ -120,7 +120,7 @@ test('get_agenda reports every routed OAuth result without leaking calendar data
         await client.listTools()
         return (response, args = {}) => {
             page = response
-            return client.callTool({ name: 'get_agenda', arguments: { inboxId: 'private@example.com', ...args } })
+            return client.callTool({ name: 'list_events', arguments: { inboxId: 'private@example.com', ...args } })
         }
     }
     // No org in this token. Attribute results to the organization actually selected.
