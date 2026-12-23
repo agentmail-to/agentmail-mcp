@@ -1,4 +1,5 @@
-import { AgentMailError, type AgentMailClient } from 'agentmail'
+import type { AgentMailClient } from 'agentmail'
+import type { ToolResponse } from './api-errors.js'
 import { z } from 'zod'
 
 // These operations are in the SDK but not yet in agentmail-toolkit. Reuse the
@@ -35,17 +36,7 @@ function safeError(error: unknown) {
     if (error instanceof InputError) return error
     if (error instanceof z.ZodError) return new Error('Unexpected AgentMail response.')
     if (error instanceof Error && error.name === 'AbortError') return new Error('AgentMail request cancelled.')
-    if (!(error instanceof AgentMailError) || !error.statusCode) return new Error('The AgentMail request failed.')
-    const status = error.statusCode
-    const guidance: Record<number, string> = {
-        400: 'Check the arguments and page token.',
-        401: 'Reconnect or check the API key.',
-        403: 'Check the connection permissions, scope and plan.',
-        404: 'No matching resource in this scope.',
-        409: 'Check the current resource state before retrying.',
-        429: 'The request reached a usage or rate limit.',
-    }
-    return new Error(`AgentMail returned HTTP ${status}. ${guidance[status] ?? 'The operation failed.'}`)
+    return new Error('The AgentMail request failed.')
 }
 
 // A lost or malformed response can follow a successful write. Never echo
@@ -80,7 +71,7 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
     const output = z.object(config.outputSchema)
     return {
         ...config,
-        async execute(client: AgentMailClient, args: Record<string, unknown>, normalize: (value: unknown) => unknown) {
+        async execute(client: AgentMailClient, args: Record<string, unknown>, normalize: (value: unknown) => unknown, api: ToolResponse) {
             if (args.podId !== undefined && args.inboxId !== undefined) throw new InputError('Choose either podId or inboxId.')
             const parsed = input.safeParse(args)
             if (!parsed.success) throw new InputError('Check the tool arguments.')
@@ -90,10 +81,10 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
                 // Allowlist before producing both JSON text and structuredContent.
                 return output.parse(normalize(result))
             } catch (error) {
-                const failure = safeError(error)
-                const status = error instanceof AgentMailError ? error.statusCode : undefined
+                const failure = api.error ?? safeError(error)
+                const status = api.error?.status
                 if (!config.annotations.idempotentHint && !(error instanceof InputError) && (!status || status === 408 || status >= 500)) {
-                    throw new Error(`${failure.message} Do not retry automatically. ${recovery(config.name, result)}`)
+                    failure.message += ` Do not retry automatically. ${recovery(config.name, result)}`
                 }
                 throw failure
             }
