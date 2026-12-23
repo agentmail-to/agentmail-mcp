@@ -11,7 +11,7 @@ const digest = (...parts: string[]) =>
         .update(JSON.stringify([experiment, ...parts]))
         .digest('hex')
 
-// Assignment is independent of user, client, replica, and the get_started experiment.
+// Assignment is independent of user, client and replica.
 export function followUpArm(organizationId: string) {
     return parseInt(digest('arm', organizationId).slice(0, 2), 16) < 128 ? 'treatment' : 'control'
 }

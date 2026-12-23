@@ -46,7 +46,6 @@ export const toolPermissions = {
     list_accounts: 'inbox_read',
     connect_app: 'app_connect',
     authorize_inbox: 'app_connect',
-    get_started: 'inbox_read',
 } as const
 
 export function permittedTools(permissions: string[], canSelectOrganization: boolean): Set<string> {
