@@ -969,7 +969,7 @@ function buildClient(apiKey: string, region: Region, signal?: AbortSignal, userA
     return new AgentMailClient({
         environment: apiEndpointFor(region),
         apiKey,
-        fetch: async (input, init) => api.observe(await (request ?? fetch)(input, init), apiKey),
+        fetch: (input, init) => api.request(() => (request ?? fetch)(input, init), apiKey),
         maxRetries: 0,
         headers: relayHeaders(userAgent),
     })
@@ -1230,7 +1230,16 @@ function withInboxHint(name: string, args: Record<string, unknown>, result: Tool
 const toolFailure = (name: string, error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
     const status = error instanceof ToolApiError ? error.status : undefined
-    console.error(`[mcp] tool ${name} failed`, { status })
+    // Keep the error class and call site for diagnostics. The exception
+    // message (including any multiline SDK body) must stay out of the log.
+    if (status) console.error(`[mcp] tool ${name} failed`, { status })
+    else {
+        const frames = error instanceof Error ? error.stack?.split('\n').slice(message.split('\n').length) : undefined
+        console.error(`[mcp] tool ${name} failed`, {
+            type: error instanceof Error ? error.constructor.name : typeof error,
+            frames: frames?.filter(line => line.startsWith('    at ')).slice(0, 5),
+        })
+    }
     return {
         content: [{ type: 'text' as const, text: status ? message : `Error: ${message}` }],
         isError: true,
@@ -1652,7 +1661,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
             let routed: ToolOrganization | undefined
             let experiment: ReturnType<typeof followUpExperiment> | undefined
             let lookupClient: AgentMailClient | undefined
-            const api = new ToolResponse(args)
+            const api = new ToolResponse(args, 'execute' in tool)
             let result: ToolResult
             try {
                 let client: AgentMailClient

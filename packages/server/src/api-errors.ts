@@ -8,7 +8,7 @@ const issue = z.object({
 })
 const envelope = z.object({
     name: z.string().max(80).regex(/^[A-Za-z]+Error(Response)?$/).optional().catch(undefined),
-    code: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/).optional().catch(undefined),
+    code: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,79}$/).optional().catch(undefined),
     message: z.string(),
     fix: z.string().optional().catch(undefined),
     docs: z.string().startsWith('https://docs.agentmail.to/').optional().catch(undefined),
@@ -24,7 +24,7 @@ const envelope = z.object({
     current_revision: z.number().optional().catch(undefined),
     suggestions: z.array(z.string()).optional().catch(undefined),
     errors: z.array(issue).optional().catch(undefined),
-}).refine(body => body.code || body.name)
+})
 
 const fallback: Record<number, string> = {
     400: 'Check the arguments and page token.',
@@ -46,12 +46,43 @@ export class ToolApiError extends Error {
     }
 }
 
-async function apiFailure(response: Response, args: Record<string, unknown>, apiKey: string) {
+function sensitiveValues(args: Record<string, unknown>, apiKey: string) {
+    const values = new Set<string>()
+    function add(value: unknown) {
+        if (typeof value !== 'string' || !value) return
+        values.add(value)
+        values.add(JSON.stringify(value).slice(1, -1))
+    }
+    add(apiKey)
+    const credential = args.credential as Record<string, unknown> | undefined
+    if (credential) {
+        for (const key of ['password', 'privateKey', 'value', 'seed', 'otpauthUri']) add(credential[key])
+        const uri = credential.otpauthUri
+        const seed = typeof uri === 'string' && URL.canParse(uri) ? new URL(uri).searchParams.get('secret') : credential.seed
+        if (typeof seed === 'string') {
+            add(seed)
+            const normalized = seed.replace(/[\s=-]/g, '')
+            add(normalized.toUpperCase())
+            add(normalized.toLowerCase())
+        }
+    }
+    add(args.url)
+    if (typeof args.body === 'string' && args.body.length >= 4) add(args.body)
+    for (const [key, value] of Object.entries(args.headers ?? {})) {
+        if (!/^(accept|content-type)$/i.test(key)) add(value)
+    }
+    return [...values].sort((a, b) => b.length - a.length)
+}
+
+async function apiFailure(response: Response, args: Record<string, unknown>, apiKey: string, requireEnvelope: boolean) {
     const { status } = response
-    const body = envelope.safeParse(await response.json().catch(() => undefined)).data
+    const parsed = envelope.safeParse(await response.json().catch(() => undefined)).data
+    // Older endpoints sometimes return just a message. Browser and credential
+    // operations require a recognizable API error before we expose free text.
+    const body = parsed?.code || parsed?.name || (!requireEnvelope && status < 500) ? parsed : undefined
     const message = body?.message || fallback[status] || 'The AgentMail request failed.'
     const code = body?.code ?? body?.name
-    const parts = [message, `(HTTP ${status}${code ? ', ' + code : ''})`]
+    const parts = [message]
     if (body?.fix) parts.push(body.fix)
     else if (status === 429) parts.push('Please wait before retrying.')
     const retry = numericHeader(response, 'retry-after')
@@ -78,19 +109,15 @@ async function apiFailure(response: Response, args: Record<string, unknown>, api
     if (body?.upgrade_url) parts.push(body.upgrade_url)
     if (body?.docs) parts.push(body.docs)
 
-    // Also remove literal secrets echoed inside otherwise public messages.
-    const credential = args.credential as Record<string, unknown> | undefined
-    const sensitive = [
-        apiKey, credential?.password, credential?.privateKey, credential?.seed, credential?.otpauthUri,
-        credential?.value, args.body, args.url, ...Object.values(args.headers ?? {}),
-    ]
-    // Redact before truncating so the boundary cannot expose part of a secret.
-    const text = parts.map(part => {
-        for (const value of sensitive) {
-            if (typeof value === 'string' && value) part = part.replaceAll(value, '…')
-        }
+    // Redact before truncation. Format the status separately so a short
+    // request value like "0" cannot remove digits from the HTTP status.
+    const sensitive = sensitiveValues(args, apiKey)
+    const safe = parts.map(part => {
+        for (const value of sensitive) part = part.replaceAll(value, '…')
         return part.length > 1024 ? part.slice(0, 1024) + '…' : part
-    }).join(' ')
+    })
+    safe.splice(1, 0, `(HTTP ${status}${code ? ', ' + code : ''})`)
+    const text = safe.join(' ')
     return new ToolApiError(status, text.length > 2048 ? text.slice(0, 2048) + '…' : text)
 }
 
@@ -101,12 +128,17 @@ export class ToolResponse {
     status?: number
     error?: ToolApiError
 
-    constructor(private readonly args: Record<string, unknown> = {}) {}
+    constructor(private readonly args: Record<string, unknown> = {}, private readonly requireEnvelope = false) {}
 
-    async observe(response: Response, apiKey: string) {
+    async request(send: () => Promise<Response>, apiKey: string) {
+        // A tool can recover from one error and issue another request. Clear
+        // both fields before sending in case that request fails in transport.
+        this.status = undefined
+        this.error = undefined
+        const response = await send()
         this.status = response.status
         if (response.ok) return response
-        this.error = await apiFailure(response, this.args, apiKey)
+        this.error = await apiFailure(response, this.args, apiKey, this.requireEnvelope)
         return Response.json({ message: 'AgentMail request failed.' }, { status: response.status })
     }
 }

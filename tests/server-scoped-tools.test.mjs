@@ -154,6 +154,8 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         assert.equal(defaults.structuredContent.status, 'provisioning', 'a new upstream status must not cause a second paid create')
         assert.equal(defaults.structuredContent.liveUrl, browser.live_url)
         assert.deepEqual(await requests.shift().request.json(), {})
+        const logs = []
+        t.mock.method(console, 'error', (...args) => logs.push(args))
         for (const durationMinutes of [7, 8]) {
             const failed = await call('create_browser', { durationMinutes })
             assert.equal(failed.isError, true)
@@ -163,6 +165,8 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(requests.length, 1)
             requests.shift()
         }
+        assert.ok(logs.some(([, detail]) => detail?.type && detail.frames?.length))
+        assert.doesNotMatch(JSON.stringify(logs), /private-/)
         assert.equal((await call('create_browser', { inboxId, podId })).isError, true)
         assert.equal((await call('create_browser', { durationMinutes: 61 })).isError, true)
         assert.equal(requests.length, 0)
