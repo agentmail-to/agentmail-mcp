@@ -185,7 +185,7 @@ async function vaultResponse(url, request) {
     const body = await request.json()
     if (url.pathname.endsWith('/register')) return Response.json({
         credential: { ...credential, type: 'passkey' },
-        registration: { ...passkey, response: {
+        registration: { ...passkey, clientExtensionResults: { credProps: { rk: true } }, response: {
             ...passkey.response, attestationObject: 'attestation', publicKey: 'verification',
             publicKeyAlgorithm: -7, transports: ['internal'],
         } },
@@ -240,6 +240,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             const options = { challenge: 'YWJj', user: { id: 'YWJj', displayName: 'Example' }, rp: { id: 'example.com' }, extensions: { credProps: true } }
             const registered = await call('register_passkey', { ...scope, origin, options })
             assert.equal(registered.structuredContent?.registration.response.clientDataJSON, 'client-data', JSON.stringify(registered))
+            assert.deepEqual(registered.structuredContent.registration.clientExtensionResults, { credProps: { rk: true } })
             assert.doesNotMatch(JSON.stringify(registered), /private-/)
             const { url, request } = requests.shift()
             assert.equal(url.pathname, prefix + '/credentials/register')
@@ -282,6 +283,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             const options = { challenge: 'YWJj', rpId: 'example.com', allowCredentials: [{ id: 'site-id', type: 'public-key' }] }
             const signedIn = await call('assert_passkey', { ...args, origin, options })
             assert.equal(signedIn.structuredContent?.assertion.response.clientDataJSON, 'client-data', JSON.stringify(signedIn))
+            assert.deepEqual(signedIn.structuredContent.assertion.clientExtensionResults, {})
             const assertion = requests.shift()
             assert.equal(assertion.url.pathname, prefix + '/credentials/assert')
             assert.deepEqual(await assertion.request.json(), { credential_id: 'portal', origin, options })

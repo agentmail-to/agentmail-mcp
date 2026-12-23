@@ -152,6 +152,8 @@ const publicKeyCredential = {
     rawId: z.string().describe('Base64url-encoded credential identifier.'),
     type: z.literal('public-key').describe('WebAuthn credential category.'),
     authenticatorAttachment: z.literal('platform').describe('Authenticator attachment reported to the relying party.'),
+    // agentmail-api's vault/webauthn.ts returns only credProps.rk at registration
+    // and {} at sign-in. Review any new extensions before exposing them to a model.
     clientExtensionResults: z.object({
         credProps: z.object({ rk: z.boolean().describe('Whether the credential is discoverable.') }).optional().describe('Credential properties requested by the site.'),
     }).describe('WebAuthn extension results for the site.'),
