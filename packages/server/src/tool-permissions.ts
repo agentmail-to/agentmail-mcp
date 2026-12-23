@@ -41,6 +41,13 @@ export const toolPermissions = {
     create_list_entry: 'list_entry_create',
     delete_list_entry: 'list_entry_delete',
 
+    list_credentials: 'credential_read',
+    get_credential: 'credential_read',
+    list_browsers: 'browser_read',
+    get_browser: 'browser_read',
+    create_browser: 'browser_create',
+    stop_browser: 'browser_update',
+
     list_apps: 'inbox_read',
     get_app: 'inbox_read',
     list_accounts: 'inbox_read',

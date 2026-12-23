@@ -50,6 +50,8 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
+import { browserTools } from './browser-tools.js'
+import { credentialTools } from './credential-tools.js'
 import { calendarToolName, calendarToolSchema } from './calendar-tools.js'
 import { listSearchSchema, listSearchTools, searchArgumentError } from './list-search.js'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
@@ -1625,7 +1627,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
     }
 
     const visible = (name: string) => auth.visibleTools?.has(name) ?? true
-    for (const registered of STATIC_TOOLS) {
+    for (const registered of [...STATIC_TOOLS, ...credentialTools, ...browserTools]) {
         // Keep toolkit and analytics names stable. Only expose an old name for a direct call from a cached client.
         const name = auth.calledTool === registered.name ? registered.name : calendarToolName(registered.name)
         if (!visible(name)) continue
@@ -1697,6 +1699,11 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     client = buildClientFromApiKey(auth, signal)
                 } else {
                     return noAuthMessage
+                }
+
+                if ('execute' in tool) {
+                    const payload = await tool.execute(client, args, normalizeToolResult)
+                    return { ...structuredToolResult(payload), isError: false }
                 }
 
                 if (tool.name === 'get_thread') {
