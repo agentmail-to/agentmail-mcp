@@ -39,7 +39,9 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         t.after(() => client.close())
         await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-api-key': 'am_eu_test' } } }))
         const { tools } = await client.listTools()
-        assert.doesNotMatch(JSON.stringify(tools) + SERVER_INSTRUCTIONS, /search_(inboxes|messages|threads|apps)/)
+        const oldName = /search_(inboxes|messages|threads|apps)/
+        assert.equal(tools.filter((tool) => oldName.test(tool.name)).length, 4)
+        assert.doesNotMatch(JSON.stringify(tools.filter((tool) => !oldName.test(tool.name))) + SERVER_INSTRUCTIONS, oldName)
         const call = (name, args) => client.callTool({ name, arguments: args })
         for (const resource of ['inboxes', 'threads', 'messages', 'apps']) {
             const name = 'list_' + resource

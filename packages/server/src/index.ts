@@ -50,7 +50,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
-import { calendarToolName, calendarToolSchema } from './calendar-tools.js'
+import { calendarToolListings, calendarToolSchema } from './calendar-tools.js'
 import { listSearchSchema, listSearchTools, searchArgumentError } from './list-search.js'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
 import { eligibleForFollowUps, followUpExperiment, followUpOutput, isMailList, isSend } from './follow-up-experiment.js'
@@ -1054,7 +1054,7 @@ function relayHeaders(userAgent: string | undefined): Record<string, string> | u
 // MCP client's User-Agent (relayedUserAgent); both only travel to the API.
 // `getStarted` puts the user in the get_started test (inGetStartedTest); `emailScope` is whether
 // the token was granted `email`, without which get_started does not look up the user's address.
-type AuthSource = { visibleTools?: ReadonlySet<string>; calledTool?: string } & (
+type AuthSource = { visibleTools?: ReadonlySet<string> } & (
     | {
           kind: 'clerk'
           clerkUserId: string
@@ -1111,7 +1111,6 @@ const FOLLOW_UP_GUIDANCE = new Map<string, string>([
 
 const toolkitTools = staticToolkit.getTools()
 const searches = listSearchTools(toolkitTools)
-const searchAliases = new Set([...searches.values()].map((tool) => tool.name))
 const STATIC_TOOLS = toolkitTools
     .map((tool) => listSearchSchema(tool, searches.get(tool.name)))
     .filter((tool) => !EXCLUDED_HOSTED_TOOLS.has(tool.name))
@@ -1625,13 +1624,10 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
     }
 
     const visible = (name: string) => auth.visibleTools?.has(name) ?? true
-    for (const registered of STATIC_TOOLS) {
-        // Keep toolkit and analytics names stable. Only expose an old name for a direct call from a cached client.
-        const name = auth.calledTool === registered.name ? registered.name : calendarToolName(registered.name)
+    // Old names stay listed next to their replacements. ChatGPT works from a stored copy of
+    // the catalog and refuses to call any name in it that the live tools/list leaves out.
+    for (const [name, registered] of STATIC_TOOLS.flatMap(calendarToolListings)) {
         if (!visible(name)) continue
-        // Each HTTP request gets a fresh server. Register an old name only
-        // for a direct call to it, never for discovery or the catalog snapshot.
-        if (searchAliases.has(registered.name) && auth.calledTool !== registered.name) continue
         const search = searches.get(registered.name)
         // agentmail-toolkit types its schemas through SDK v1's zod-compat
         // types; at runtime they are the same zod v4 objects v2 converts.
@@ -3008,13 +3004,11 @@ export const mcpHandler: express.RequestHandler = async (req, res) => {
         // fields and add the resolved auth source. API-key and unauthenticated
         // requests get a minimal AuthInfo carrying only the source.
         const existing = (req as unknown as { auth?: Partial<AuthInfo> }).auth
-        const source = req.authSource ?? { kind: 'none' }
-        const calledTool = req.body?.method === 'tools/call' ? req.body.params?.name : undefined
         const authInfo: AuthInfo = {
             token: existing?.token ?? '',
             clientId: existing?.clientId ?? '',
             scopes: existing?.scopes ?? [],
-            extra: { ...(existing?.extra ?? {}), [AUTH_SOURCE_KEY]: { ...source, calledTool } },
+            extra: { ...(existing?.extra ?? {}), [AUTH_SOURCE_KEY]: req.authSource ?? { kind: 'none' } },
         }
         ;(req as unknown as { auth: AuthInfo }).auth = authInfo
         // express.json already consumed the stream; hand the parsed body over.

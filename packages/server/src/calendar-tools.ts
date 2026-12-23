@@ -8,8 +8,15 @@ const renames = new Map([
     ['respond_to_invitation', { name: 'respond_to_event', title: 'Respond to Event' }],
 ])
 
-export function calendarToolName(toolkitName: string) {
-    return renames.get(toolkitName)?.name ?? toolkitName
+// A renamed tool is listed twice: under its new name and title, then under its old ones.
+export function calendarToolListings(tool: Tool): [name: string, tool: Tool][] {
+    const rename = renames.get(tool.name)
+    if (!rename) return [[tool.name, tool]]
+    const { name, title } = rename
+    return [
+        [name, { ...tool, title, annotations: { ...tool.annotations, title } }],
+        [tool.name, tool],
+    ]
 }
 
 // The toolkit references calendar operations in event fields and in email
@@ -33,12 +40,10 @@ function calendarFields(fields: Record<string, z.ZodType>) {
 }
 
 export function calendarToolSchema(tool: Tool): Tool {
-    const rename = renames.get(tool.name)
     const relatedTools = ['get_event', 'create_event', 'update_event', 'delete_event', 'get_thread', 'list_messages', 'get_message']
-    if (!rename && !relatedTools.includes(tool.name)) return tool
+    if (!renames.has(tool.name) && !relatedTools.includes(tool.name)) return tool
     return {
         ...tool,
-        ...(rename && { title: rename.title, annotations: { ...tool.annotations, title: rename.title } }),
         ...(tool.name === 'get_agenda' && {
             description: 'Uses GET /v0/inboxes/{inbox_id}/calendar/agenda. ' + tool.description,
         }),
