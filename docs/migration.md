@@ -32,3 +32,7 @@ Remove `upload_file`, `list_files`, `get_file` and `delete_file` from workflows 
 Use `list_events` wherever you used `get_agenda`. Both names call `GET /v0/inboxes/{inbox_id}/calendar/agenda` with the same inputs and return the same page of events. The agenda expands recurring events into dates, omits canceled dates and sorts by start time. The separate REST endpoint `GET /v0/inboxes/{inbox_id}/calendar/events` lists stored records by last update.
 
 Only `list_events` appears in discovery. If you filter the npm or Python bridge with `--tools`, add `list_events` and keep `get_agenda` while any automation calls it. Restart the bridge and refresh the tool list.
+
+Use `respond_to_event` to RSVP to an invitation the inbox received by email. It replaces `respond_to_invitation` in discovery and calls the same `POST /v0/inboxes/{inbox_id}/calendar/events/{event_id}/respond` endpoint. The organizer receives an email by default. Set `sendReply: false` to record the answer locally.
+
+Direct calls to `respond_to_invitation` still work. For a filtered bridge, include both names in `--tools` until callers migrate. Restart the bridge and refresh the tool list.

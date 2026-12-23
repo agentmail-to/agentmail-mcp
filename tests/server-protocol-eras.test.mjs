@@ -112,6 +112,43 @@ test('list_events and cached get_agenda calls use the same agenda endpoint in bo
     assert.equal(requests.length, 0)
 })
 
+test('respond_to_event and cached invitation calls submit the same RSVP in both protocol eras', async (t) => {
+    const realFetch = globalThis.fetch
+    const requests = []
+    const eventId = 'a1d5c7e9-2b4f-4c6a-9e8d-3f7b1c5a9d20'
+    const args = { inboxId: 'a@example.com', eventId, status: 'tentative', comment: 'Checking', sendReply: false, ifMatch: '"v1"' }
+    const start = '2026-12-01T10:00:00Z'
+    const end = '2026-12-01T11:00:00Z'
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        const target = new URL(input.url ?? input)
+        if (target.hostname === '127.0.0.1' || target.pathname === '/v0/auth/me') return realFetch(input, init)
+        requests.push(new Request(input, init))
+        return Response.json({ event: {
+            event_id: eventId, kind: 'single', title: 'Planning', status: 'confirmed', all_day: false,
+            start, end, timezone: 'UTC', start_at: start, end_at: end, attendee_count: 1,
+            source: 'email', response_status: 'tentative', created_at: start, updated_at: start,
+        } })
+    })
+    for (const mode of ['legacy', { pin: '2026-07-28' }]) {
+        const client = await connect(t, mode)
+        const { tools } = await client.listTools()
+        assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /respond_to_invitation|Respond to Invitation/)
+        const respond = tools.find(tool => tool.name === 'respond_to_event')
+        assert.equal(respond.title, 'Respond to Event')
+        assert.equal(respond.annotations.idempotentHint, false)
+        for (const name of ['respond_to_event', 'respond_to_invitation']) {
+            const result = await client.callTool({ name, arguments: args })
+            assert.equal(result.structuredContent?.event.responseStatus, args.status, JSON.stringify(result))
+            assert.equal(requests.length, 1)
+            const request = requests.shift()
+            assert.equal(request.method, 'POST')
+            assert.equal(new URL(request.url).pathname, `/v0/inboxes/a%40example.com/calendar/events/${eventId}/respond`)
+            assert.equal(request.headers.get('if-match'), args.ifMatch)
+            assert.deepEqual(await request.json(), { status: args.status, comment: args.comment, send_reply: false })
+        }
+    }
+})
+
 test('removed Drive tools cannot be discovered or called by cached name in either protocol era', async (t) => {
     for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         const client = await connect(t, mode)

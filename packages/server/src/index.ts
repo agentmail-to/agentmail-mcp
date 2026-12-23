@@ -50,7 +50,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
-import { calendarToolSchema } from './calendar-tools.js'
+import { calendarToolName, calendarToolSchema } from './calendar-tools.js'
 import { listSearchSchema, listSearchTools, searchArgumentError } from './list-search.js'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
 import { eligibleForFollowUps, followUpExperiment, followUpOutput, isMailList, isSend } from './follow-up-experiment.js'
@@ -1113,9 +1113,9 @@ const toolkitTools = staticToolkit.getTools()
 const searches = listSearchTools(toolkitTools)
 const searchAliases = new Set([...searches.values()].map((tool) => tool.name))
 const STATIC_TOOLS = toolkitTools
-    .map(calendarToolSchema)
     .map((tool) => listSearchSchema(tool, searches.get(tool.name)))
     .filter((tool) => !EXCLUDED_HOSTED_TOOLS.has(tool.name))
+    .map(calendarToolSchema)
     .map((tool) => {
         if (!EXTERNAL_SEND_TOOLS.has(tool.name)) return tool
 
@@ -1626,9 +1626,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
 
     const visible = (name: string) => auth.visibleTools?.has(name) ?? true
     for (const registered of STATIC_TOOLS) {
-        // Keep the toolkit operation (and its analytics) on get_agenda. Only
-        // register that spelling for a direct call from a pre-rename client.
-        const name = registered.name === 'get_agenda' && auth.calledTool !== 'get_agenda' ? 'list_events' : registered.name
+        // Keep toolkit and analytics names stable. Only expose an old name for a direct call from a cached client.
+        const name = auth.calledTool === registered.name ? registered.name : calendarToolName(registered.name)
         if (!visible(name)) continue
         // Each HTTP request gets a fresh server. Register an old name only
         // for a direct call to it, never for discovery or the catalog snapshot.
