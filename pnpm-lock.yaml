@@ -49,8 +49,8 @@ importers:
         specifier: 2.3.1
         version: 2.3.1
       agentmail:
-        specifier: 0.5.49
-        version: 0.5.49
+        specifier: 0.5.64
+        version: 0.5.64
       agentmail-toolkit:
         specifier: 0.18.0
         version: 0.18.0(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7))
@@ -207,8 +207,8 @@ packages:
       langchain:
         optional: true
 
-  agentmail@0.5.49:
-    resolution: {integrity: sha512-JadnxOlfyvhR3PXWyl9LWhUOx/WKEgOAND0XGLXanHXBMvuLZdNTzV9YdgSyKh7n6IxZpXBaDGJwh2IZzU7Wlw==}
+  agentmail@0.5.64:
+    resolution: {integrity: sha512-N4pkTwRNVKNvxJSzxThLcdrP7o68BuAx8qhuDj22o+ZoSdhkONH36kdjQLCGvxcXUgWJLyWKsjKjL2+GyqBXeg==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
       '@x402/fetch': ^2
@@ -809,7 +809,7 @@ snapshots:
 
   agentmail-toolkit@0.18.0(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7)):
     dependencies:
-      agentmail: 0.5.49
+      agentmail: 0.5.64
       jszip: 3.10.1
       unpdf: 1.6.2
       zod: 4.6.7
@@ -821,7 +821,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  agentmail@0.5.49:
+  agentmail@0.5.64:
     dependencies:
       ws: 8.23.2
     transitivePeerDependencies:

@@ -50,6 +50,9 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import fs from 'node:fs'
 import type http from 'node:http'
 import { z } from 'zod'
+import { browserTools } from './browser-tools.js'
+import { credentialTools } from './credential-tools.js'
+import { credentialActions } from './credential-actions.js'
 import { calendarToolListings, calendarToolSchema } from './calendar-tools.js'
 import { listSearchSchema, listSearchTools, searchArgumentError } from './list-search.js'
 import { createEventProperties, followUpOrigin, threadRevisit } from './follow-up-analytics.js'
@@ -1184,6 +1187,11 @@ const STATIC_TOOLS = toolkitTools
             : tool
     )
 
+const TOOL_LISTINGS = [
+    ...STATIC_TOOLS.flatMap(calendarToolListings),
+    ...[...credentialTools, ...credentialActions, ...browserTools].map(tool => [tool.name, tool] as const),
+]
+
 // The two places new accounts stall (request logs, November 2026): the agent lists inboxes, finds
 // none and stops, or goes on to read or send with an inbox the account doesn't have. The server
 // instructions cover both, but the tool result is what the model is reading when it happens.
@@ -1231,14 +1239,14 @@ const toolFailure = (name: string, error: unknown) => {
     }
 }
 
-const normalizeToolResult = (value: unknown): unknown => {
+const normalizeToolResult = (value: unknown, omitNulls = false): unknown => {
     if (value instanceof Date) return value.toISOString()
-    if (Array.isArray(value)) return value.map(normalizeToolResult)
+    if (Array.isArray(value)) return value.map(entry => normalizeToolResult(entry, omitNulls))
     if (value && typeof value === 'object') {
         return Object.fromEntries(
             Object.entries(value)
-                .filter(([, entry]) => entry !== undefined)
-                .map(([key, entry]) => [key, normalizeToolResult(entry)])
+                .filter(([, entry]) => entry !== undefined && !(omitNulls && entry === null))
+                .map(([key, entry]) => [key, normalizeToolResult(entry, omitNulls)])
         )
     }
     return value
@@ -1626,7 +1634,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
     const visible = (name: string) => auth.visibleTools?.has(name) ?? true
     // Old names stay listed next to their replacements. ChatGPT works from a stored copy of
     // the catalog and refuses to call any name in it that the live tools/list leaves out.
-    for (const [name, registered] of STATIC_TOOLS.flatMap(calendarToolListings)) {
+    for (const [name, registered] of TOOL_LISTINGS) {
         if (!visible(name)) continue
         const search = searches.get(registered.name)
         // agentmail-toolkit types its schemas through SDK v1's zod-compat
@@ -1693,6 +1701,11 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     client = buildClientFromApiKey(auth, signal)
                 } else {
                     return noAuthMessage
+                }
+
+                if ('execute' in tool) {
+                    const payload = await tool.execute(client, args, value => normalizeToolResult(value, true))
+                    return { ...structuredToolResult(payload), isError: false }
                 }
 
                 if (tool.name === 'get_thread') {

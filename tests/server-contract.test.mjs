@@ -49,6 +49,14 @@ const coreTools = [
   // come from agentmail-toolkit 0.8.0; 0.10.0 renamed the provider tools
   // (list_providers, search_providers, get_provider, connect_provider) to
   // the app tools outright, with no aliases.
+  'list_credentials',
+  'get_credential',
+  'create_credential',
+  'proxy_with_credential',
+  'list_browsers',
+  'get_browser',
+  'create_browser',
+  'update_browser',
   'list_apps',
   'get_app',
   'list_accounts',

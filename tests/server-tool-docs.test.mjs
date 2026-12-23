@@ -27,7 +27,7 @@ function namedProperties(schema, path = '') {
         const childPath = path ? `${path}.${name}` : name
         found.push({ path: childPath, name, description: child.description }, ...namedProperties(child, childPath))
     }
-    for (const child of [...(schema?.items ? [schema.items] : []), ...(schema?.anyOf ?? [])]) found.push(...namedProperties(child, path))
+    for (const child of [...(schema?.items ? [schema.items] : []), ...(schema?.anyOf ?? []), ...(schema?.oneOf ?? [])]) found.push(...namedProperties(child, path))
     return found
 }
 
