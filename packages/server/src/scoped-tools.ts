@@ -64,12 +64,22 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
         ...config,
         async execute(client: AgentMailClient, args: Record<string, unknown>, normalize: (value: unknown) => unknown) {
             if (args.podId !== undefined && args.inboxId !== undefined) throw new InputError('Choose either podId or inboxId.')
+            let result: unknown
             try {
-                const result = await call(client, input.parse(args))
+                result = await call(client, input.parse(args))
                 // Allowlist before producing both JSON text and structuredContent.
                 return output.parse(normalize(result))
             } catch (error) {
-                throw safeError(error)
+                const failure = safeError(error)
+                const status = error instanceof AgentMailError ? error.statusCode : undefined
+                if (config.name === 'create_browser' && (!status || status === 408 || status >= 500)) {
+                    // A timeout or invalid response can follow a successful billable create.
+                    // Only a validated identifier may be copied into the recovery message.
+                    const known = z.object({ browserId: z.uuid() }).safeParse(result)
+                    const target = known.success ? ' ' + known.data.browserId : ''
+                    throw new Error(`${failure.message} Browser${target} may have started. Check list_browsers for starting and active sessions before retrying.`)
+                }
+                throw failure
             }
         },
     }

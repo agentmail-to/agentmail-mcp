@@ -43,8 +43,11 @@ async function setup(t, mode, permissions) {
             return Response.json({ count: 1, credentials: [credential], next_page_token: 'more' })
         }
         if (url.pathname.includes('/credentials/')) return Response.json(credential)
-        if (request.method === 'POST' && (await request.clone().text()) === '{}') {
-            return Response.json({ ...browser, status: 'provisioning' })
+        if (request.method === 'POST') {
+            const options = await request.clone().json()
+            if (options.duration_minutes === 7) return Response.json({ ...browser, status: null })
+            if (options.duration_minutes === 8) throw new Error('private-network-error')
+            if (!Object.keys(options).length) return Response.json({ ...browser, status: 'provisioning', stopped_at: null })
         }
         if (request.method === 'PATCH') return Response.json({ ...browser, status: 'stopped' })
         if (request.method === 'GET' && url.pathname.endsWith('/browsers')) {
@@ -57,6 +60,8 @@ async function setup(t, mode, permissions) {
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-api-key': 'am_eu_test' } } }))
     const { tools } = await client.listTools()
     const call = (name, args) => client.callTool({ name, arguments: args })
+    const get = tools.find(tool => tool.name === 'get_browser')
+    if (get) assert.equal(get.annotations.readOnlyHint, false)
     return { call, names: tools.map(tool => tool.name).sort(), requests }
 }
 
@@ -143,6 +148,15 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         assert.equal(defaults.structuredContent.status, 'provisioning', 'a new upstream status must not cause a second paid create')
         assert.doesNotMatch(JSON.stringify(defaults), /private-/)
         assert.deepEqual(await requests.shift().request.json(), {})
+        for (const durationMinutes of [7, 8]) {
+            const failed = await call('create_browser', { durationMinutes })
+            assert.equal(failed.isError, true)
+            assert.match(failed.content[0].text, /may have started.*list_browsers/)
+            assert.doesNotMatch(JSON.stringify(failed), /private-/)
+            if (durationMinutes === 7) assert.ok(failed.content[0].text.includes(browserId), failed.content[0].text)
+            assert.equal(requests.length, 1)
+            requests.shift()
+        }
         assert.equal((await call('create_browser', { inboxId, podId })).isError, true)
         assert.equal((await call('create_browser', { durationMinutes: 61 })).isError, true)
         assert.equal(requests.length, 0)

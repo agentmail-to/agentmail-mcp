@@ -1238,14 +1238,14 @@ const toolFailure = (name: string, error: unknown) => {
     }
 }
 
-const normalizeToolResult = (value: unknown): unknown => {
+const normalizeToolResult = (value: unknown, omitNulls = false): unknown => {
     if (value instanceof Date) return value.toISOString()
-    if (Array.isArray(value)) return value.map(normalizeToolResult)
+    if (Array.isArray(value)) return value.map(entry => normalizeToolResult(entry, omitNulls))
     if (value && typeof value === 'object') {
         return Object.fromEntries(
             Object.entries(value)
-                .filter(([, entry]) => entry !== undefined)
-                .map(([key, entry]) => [key, normalizeToolResult(entry)])
+                .filter(([, entry]) => entry !== undefined && !(omitNulls && entry === null))
+                .map(([key, entry]) => [key, normalizeToolResult(entry, omitNulls)])
         )
     }
     return value
@@ -1703,7 +1703,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                 }
 
                 if ('execute' in tool) {
-                    const payload = await tool.execute(client, args, normalizeToolResult)
+                    const payload = await tool.execute(client, args, value => normalizeToolResult(value, true))
                     return { ...structuredToolResult(payload), isError: false }
                 }
 

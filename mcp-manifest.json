@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:ffdd95ccf26b78d1de41c0e16cce93e7dc3eb9dd11aff2ecd3acb15f623b4886",
+  "digest": "sha256:2eb9337a8764b352d16fb298de9881fa8a0a2c960304a4bb7f3380625b786b88",
   "tools": [
     {
       "name": "list_inboxes",
@@ -8893,7 +8893,7 @@
         ]
       },
       "annotations": {
-        "readOnlyHint": true,
+        "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
