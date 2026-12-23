@@ -9,7 +9,9 @@ const issue = z.object({
 const envelope = z.object({
     name: z.string().max(80).regex(/^[A-Za-z]+Error(Response)?$/).optional().catch(undefined),
     code: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,79}$/).optional().catch(undefined),
-    message: z.string(),
+    message: z.string().optional().catch(undefined),
+    detail: z.string().optional().catch(undefined),
+    error: z.string().optional().catch(undefined),
     fix: z.string().optional().catch(undefined),
     docs: z.string().startsWith('https://docs.agentmail.to/').optional().catch(undefined),
     upgrade_url: z.string().startsWith('https://console.agentmail.to/').optional().catch(undefined),
@@ -32,6 +34,7 @@ const fallback: Record<number, string> = {
     403: 'Check the connection permissions, scope and plan.',
     404: 'No matching resource in this scope.',
     409: 'Check the current resource state before retrying.',
+    413: 'The request payload is too large.',
     429: 'Rate limited.',
 }
 
@@ -50,8 +53,14 @@ function sensitiveValues(args: Record<string, unknown>, apiKey: string) {
     const values = new Set<string>()
     function add(value: unknown) {
         if (typeof value !== 'string' || !value) return
-        values.add(value)
-        values.add(JSON.stringify(value).slice(1, -1))
+        // Replacing every occurrence of a one-letter password or API
+        // version destroys ordinary words. Only match short values quoted.
+        const quoted = JSON.stringify(value)
+        if (value.length < 4) values.add(quoted)
+        else {
+            values.add(value)
+            values.add(quoted.slice(1, -1))
+        }
     }
     add(apiKey)
     const credential = args.credential as Record<string, unknown> | undefined
@@ -67,7 +76,7 @@ function sensitiveValues(args: Record<string, unknown>, apiKey: string) {
         }
     }
     add(args.url)
-    if (typeof args.body === 'string' && args.body.length >= 4) add(args.body)
+    add(args.body)
     for (const [key, value] of Object.entries(args.headers ?? {})) {
         if (!/^(accept|content-type)$/i.test(key)) add(value)
     }
@@ -80,10 +89,17 @@ async function apiFailure(response: Response, args: Record<string, unknown>, api
     // Older endpoints sometimes return just a message. Browser and credential
     // operations require a recognizable API error before we expose free text.
     const body = parsed?.code || parsed?.name || (!requireEnvelope && status < 500) ? parsed : undefined
-    const message = body?.message || fallback[status] || 'The AgentMail request failed.'
+    const sensitive = sensitiveValues(args, apiKey)
+    // Redact free text before truncation. Status, retry delays and numeric
+    // quota fields come from typed fields and must retain their exact values.
+    function display(text: string) {
+        for (const value of sensitive) text = text.replaceAll(value, '…')
+        return text.length > 768 ? text.slice(0, 768) + '…' : text
+    }
+    const message = body?.message || body?.detail || body?.error || (body?.errors?.length ? 'Request validation failed.' : fallback[status])
     const code = body?.code ?? body?.name
-    const parts = [message]
-    if (body?.fix) parts.push(body.fix)
+    const parts = [message ? display(message) : 'The AgentMail request failed.', `(HTTP ${status}${code ? ', ' + code : ''})`]
+    if (body?.fix) parts.push(display(body.fix))
     else if (status === 429) parts.push('Please wait before retrying.')
     const retry = numericHeader(response, 'retry-after')
     if (retry) parts.push(`Retry-After: ${retry} seconds.`)
@@ -95,29 +111,25 @@ async function apiFailure(response: Response, args: Record<string, unknown>, api
         reason: body?.reason,
         failure: body?.failure,
         suspended_reason: body?.suspended_reason,
+    }
+    for (const [key, value] of Object.entries(fields)) {
+        if (value) parts.push(`${key}: ${display(value)}`)
+    }
+    const counts = {
         limit: body?.limit ?? numericHeader(response, 'x-agentmail-limit'),
         remaining: numericHeader(response, 'x-agentmail-remaining'),
         current_revision: body?.current_revision,
     }
-    for (const [key, value] of Object.entries(fields)) {
+    for (const [key, value] of Object.entries(counts)) {
         if (value !== undefined) parts.push(`${key}: ${value}`)
     }
-    if (body?.suggestions?.length) parts.push(`Suggestions: ${body.suggestions.slice(0, 10).join(', ')}`)
+    if (body?.suggestions?.length) parts.push(`Suggestions: ${display(body.suggestions.slice(0, 10).join(', '))}`)
     for (const issue of body?.errors?.slice(0, 5) ?? []) {
-        parts.push([issue.path?.join('.'), issue.message].filter(Boolean).join(': '))
+        parts.push(display([issue.path?.join('.'), issue.message].filter(Boolean).join(': ')))
     }
-    if (body?.upgrade_url) parts.push(body.upgrade_url)
-    if (body?.docs) parts.push(body.docs)
-
-    // Redact before truncation. Format the status separately so a short
-    // request value like "0" cannot remove digits from the HTTP status.
-    const sensitive = sensitiveValues(args, apiKey)
-    const safe = parts.map(part => {
-        for (const value of sensitive) part = part.replaceAll(value, '…')
-        return part.length > 1024 ? part.slice(0, 1024) + '…' : part
-    })
-    safe.splice(1, 0, `(HTTP ${status}${code ? ', ' + code : ''})`)
-    const text = safe.join(' ')
+    if (body?.upgrade_url) parts.push(display(body.upgrade_url))
+    if (body?.docs) parts.push(display(body.docs))
+    const text = parts.join(' ')
     return new ToolApiError(status, text.length > 2048 ? text.slice(0, 2048) + '…' : text)
 }
 
