@@ -74,19 +74,22 @@ const create = scopedTool({
     },
 })
 
-const stop = scopedTool({
-    name: 'stop_browser',
-    title: 'Stop Browser',
-    description: 'Permanently stop one browser session and disconnect anyone using it. Unsaved work may be lost. The session record remains available.',
+const update = scopedTool({
+    name: 'update_browser',
+    title: 'Update Browser',
+    description: 'Set status to "stopped" to permanently end a browser session and disconnect everyone using it. Unsaved work may be lost. The session record remains available.',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-    inputSchema: { ...scope, browserId },
+    inputSchema: {
+        ...scope,
+        browserId,
+        status: z.literal('stopped').describe('The only supported update is "stopped". A stopped session cannot restart.'),
+    },
     outputSchema: browser,
-    async call(client, { inboxId, podId, browserId }) {
-        const update = { status: 'stopped' } as const
-        if (inboxId) return client.inboxes.browsers.update(inboxId, browserId, update)
-        if (podId) return client.pods.browsers.update(podId, browserId, update)
-        return client.browsers.update(browserId, update)
+    async call(client, { inboxId, podId, browserId, status }) {
+        if (inboxId) return client.inboxes.browsers.update(inboxId, browserId, { status })
+        if (podId) return client.pods.browsers.update(podId, browserId, { status })
+        return client.browsers.update(browserId, { status })
     },
 })
 
-export const browserTools = [list, get, create, stop]
+export const browserTools = [list, get, create, update]

@@ -73,7 +73,7 @@ test('each browser permission reveals only its own operations', async t => {
     for (const [permission, expected] of [
         ['browser_read', ['get_browser', 'list_browsers']],
         ['browser_create', ['create_browser']],
-        ['browser_update', ['stop_browser']],
+        ['browser_update', ['update_browser']],
     ]) {
         await t.test(permission, async t => {
             const { names } = await setup(t, 'legacy', [permission])
@@ -114,7 +114,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
 
     test(`browser lifecycle and default connection links on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['browser_read', 'browser_create', 'browser_update'])
-        assert.deepEqual(names, ['create_browser', 'get_browser', 'list_browsers', 'stop_browser'])
+        assert.deepEqual(names, ['create_browser', 'get_browser', 'list_browsers', 'update_browser'])
         for (const [scope, prefix] of [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
             const base = prefix + '/browsers'
             const list = await call('list_browsers', { ...scope, status: ['active', 'starting'], pageToken: 'prev' })
@@ -137,7 +137,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
                 assert.equal(result.structuredContent.cdpUrl, browser.cdp_url)
                 assert.equal(result.structuredContent.extensionUrl, browser.extension_url)
             }
-            const stopped = await call('stop_browser', { ...scope, browserId })
+            const stopped = await call('update_browser', { ...scope, browserId, status: 'stopped' })
             assert.equal(stopped.structuredContent.status, 'stopped')
             assert.doesNotMatch(JSON.stringify(stopped), /private-/)
             const stop = requests.shift()
@@ -145,6 +145,10 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(stop.request.method, 'PATCH')
             assert.deepEqual(await stop.request.json(), { status: 'stopped' })
         }
+        for (const args of [{ browserId }, { browserId, status: 'active' }]) {
+            assert.equal((await call('update_browser', args)).isError, true)
+        }
+        assert.equal(requests.length, 0, 'invalid updates must not reach the API')
         const defaults = await call('create_browser', {})
         assert.equal(defaults.isError, false, JSON.stringify(defaults))
         assert.equal(defaults.structuredContent.status, 'provisioning', 'a new upstream status must not cause a second paid create')

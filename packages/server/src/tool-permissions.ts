@@ -53,7 +53,7 @@ export const toolPermissions = {
     list_browsers: 'browser_read',
     get_browser: 'browser_read',
     create_browser: 'browser_create',
-    stop_browser: 'browser_update',
+    update_browser: 'browser_update',
 
     list_apps: 'inbox_read',
     search_apps: 'inbox_read',

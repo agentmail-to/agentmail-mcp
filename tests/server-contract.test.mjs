@@ -56,7 +56,7 @@ const coreTools = [
   'list_browsers',
   'get_browser',
   'create_browser',
-  'stop_browser',
+  'update_browser',
   'list_apps',
   'get_app',
   'list_accounts',

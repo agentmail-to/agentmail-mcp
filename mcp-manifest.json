@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:bf995da6fcba4b31f53bd639c676fe2f3301eab609dde55dbb86ac170c1bfdf3",
+  "digest": "sha256:214fefe7a4bcfdb2a14703ae3424162a06a1aa8c956c6b0b34727e3c61645887",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9674,9 +9674,9 @@
       "apiKeyOnly": false
     },
     {
-      "name": "stop_browser",
-      "title": "Stop Browser",
-      "description": "Permanently stop one browser session and disconnect anyone using it. Unsaved work may be lost. The session record remains available.",
+      "name": "update_browser",
+      "title": "Update Browser",
+      "description": "Set status to \"stopped\" to permanently end a browser session and disconnect everyone using it. Unsaved work may be lost. The session record remains available.",
       "inputSchema": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9698,10 +9698,16 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
             "description": "Session identifier returned by list_browsers or create_browser."
+          },
+          "status": {
+            "type": "string",
+            "const": "stopped",
+            "description": "The only supported update is \"stopped\". A stopped session cannot restart."
           }
         },
         "required": [
-          "browserId"
+          "browserId",
+          "status"
         ]
       },
       "annotations": {
