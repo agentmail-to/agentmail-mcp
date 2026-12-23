@@ -196,7 +196,7 @@ test('OAuth discovery uses the selected profile and the API effective grants', a
         return json({ permissions: ['message_read'] })
     }
     const discover = async (clerkUserId, clerkOrgId) => {
-        const req = { body: { method: 'tools/list' }, authSource: { kind: 'clerk', clerkUserId, clerkOrgId, clerkClientId: CLIENT, getStarted: true } }
+        const req = { body: { method: 'tools/list' }, authSource: { kind: 'clerk', clerkUserId, clerkOrgId, clerkClientId: CLIENT } }
         await filterToolDiscovery(req, new EventEmitter(), () => {})
         return JSON.parse(toolsListJsonFor(await loadProtocolSnapshot(), req.authSource)).tools.map(t => t.name)
     }
@@ -204,7 +204,7 @@ test('OAuth discovery uses the selected profile and the API effective grants', a
     assert.deepEqual(access.permissions, { inbox_read: true, message_read: true })
     assert.ok(tools.includes('get_message'))
     assert.ok(!tools.includes('list_organizations') && !tools.includes('select_organization'))
-    assert.ok(!tools.includes('get_started') && !tools.includes('send_message') && !tools.includes('list_inboxes'))
+    assert.ok(!tools.includes('send_message') && !tools.includes('list_inboxes'))
 
     // A single membership resolves automatically even without a token organization.
     assert.deepEqual(await discover(user), tools)

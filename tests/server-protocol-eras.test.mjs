@@ -110,7 +110,7 @@ async function messageOf(res) {
 test('2026-07-28 tools/list may be cached per caller for five minutes; nothing else changes', async () => {
     const { result: list } = await messageOf(await modern('tools/list'))
     assert.equal(list.ttlMs, 5 * 60 * 1000)
-    // Private: users in the get_started test get a different list.
+    // Private: the list depends on what the caller may use.
     assert.equal(list.cacheScope, 'private')
 
     // server/discover keeps the SDK's conservative defaults.

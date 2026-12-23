@@ -93,7 +93,7 @@ function wsUrlFor(apiUrl: string): string {
 // Keep the catalog identical across variants and allow an operational rollback without redeploying code.
 const FOLLOW_UP_EXPERIMENT = process.env.AGENTMAIL_FOLLOW_UP_EXPERIMENT !== 'off'
 
-// Product analytics for get_started, daily OAuth tool use and individual calendar results.
+// Product analytics for daily OAuth tool use and individual calendar results.
 // POSTHOG_API_KEY is the PostHog project token, the public one the console ships to browsers;
 // unset, nothing is sent.
 const POSTHOG_API_KEY = process.env.POSTHOG_API_KEY
@@ -1051,8 +1051,6 @@ function relayHeaders(userAgent: string | undefined): Record<string, string> | u
 
 // `clerkClientId` is the OAuth client the user authorized and `userAgent` the
 // MCP client's User-Agent (relayedUserAgent); both only travel to the API.
-// `getStarted` puts the user in the get_started test (inGetStartedTest); `emailScope` is whether
-// the token was granted `email`, without which get_started does not look up the user's address.
 type AuthSource = { visibleTools?: ReadonlySet<string>; calledTool?: string } & (
     | {
           kind: 'clerk'
@@ -1061,8 +1059,6 @@ type AuthSource = { visibleTools?: ReadonlySet<string>; calledTool?: string } & 
           clerkClientId?: string
           clerkTokenIssuedAt?: number
           userAgent?: string
-          getStarted?: boolean
-          emailScope?: boolean
       }
     | { kind: 'apiKey'; apiKey: string; userAgent?: string }
     | { kind: 'none' }
@@ -1900,109 +1896,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         )
     }
 
-    if (auth.kind === 'clerk' && auth.getStarted && visible('get_started')) {
-        server.registerTool(
-            'get_started',
-            {
-                title: 'Get started',
-                description:
-                    'Start here when the user is new to AgentMail, asks to set it up or try it, or has no ' +
-                    "inbox yet. Returns the account's inboxes, the signed-in user's own email address, and " +
-                    'the steps to a first email and calendar invitation from the agent, each sent only with ' +
-                    "the user's yes.",
-                // Empty rather than absent, so the handler is called as (args, ctx) like every other tool.
-                inputSchema: {},
-                outputSchema: {
-                    userEmail: z
-                        .string()
-                        .optional()
-                        .describe(
-                            "The signed-in user's own email address; absent when their account has none or it was not shared"
-                        ),
-                    inboxes: z
-                        .array(z.string())
-                        .describe("Addresses of up to five of the account's inboxes, newest first"),
-                    moreInboxes: z.boolean().describe('Whether the account has more inboxes than those listed'),
-                    steps: z.array(z.string()).describe('What to do next, in order'),
-                },
-                annotations: {
-                    title: 'Get started',
-                    readOnlyHint: true,
-                    destructiveHint: false,
-                    idempotentHint: true,
-                    openWorldHint: false,
-                },
-            },
-            async (_args, ctx) => {
-                // The test's readout compares sending between the two groups; this says how many
-                // in the group that has the tool were ever shown its steps.
-                const captureGetStarted = (properties: Record<string, unknown>) =>
-                    captureEvent('mcp.get_started.called', auth.clerkUserId, {
-                        ...properties,
-                        clerk_organization_id: auth.clerkOrgId,
-                        mcp_user_agent: auth.userAgent,
-                    })
-                try {
-                    // The address is optional: without the email scope it is not looked up, and a
-                    // Clerk failure leaves the agent to ask for it rather than failing the tool.
-                    const [client, userEmail] = await Promise.all([
-                        buildClientFromClerkUser(auth, ctx.mcpReq.signal),
-                        auth.emailScope
-                            ? boundedClerkCall('getUser', () => clerkClient.users.getUser(auth.clerkUserId)).then(
-                                  (user) => user.primaryEmailAddress?.emailAddress,
-                                  (error) => void console.warn('[mcp] get_started could not read the user email:', error)
-                              )
-                            : undefined,
-                    ])
-                    const page = await client.inboxes.list({ limit: 5 })
-                    const inboxes = page.inboxes.map((inbox) => inbox.inboxId)
-                    const structuredContent = {
-                        ...(userEmail && { userEmail }),
-                        inboxes,
-                        moreInboxes: Boolean(page.nextPageToken),
-                        steps: getStartedSteps(userEmail, inboxes),
-                    }
-                    captureGetStarted({
-                        outcome: 'returned',
-                        inbox_count: inboxes.length,
-                        more_inboxes: structuredContent.moreInboxes,
-                        has_user_email: Boolean(userEmail),
-                    })
-                    return structuredToolResult(structuredContent)
-                } catch (error) {
-                    captureGetStarted({ outcome: 'failed' })
-                    return toolFailure('get_started', error)
-                }
-            }
-        )
-    }
-
     return server
-}
-
-/**
- * Whether an OAuth user is in the get_started test: half of them, by a stable hash of their
- * Clerk user ID, so a user sees the same tool list on every request and every replica. MD5
- * because PostHog's SQL has it, so analysis recomputes each user's group from creator_user_id
- * on organization.created; it only splits users, it secures nothing. Changing the salt
- * reassigns everyone mid-test.
- */
-export function inGetStartedTest(clerkUserId: string): boolean {
-    return crypto.createHash('md5').update(`get_started_v1:${clerkUserId}`).digest()[0]! < 128
-}
-
-/** The steps get_started returns: a first inbox, then a first email and invitation to the user. */
-export function getStartedSteps(userEmail: string | undefined, inboxes: string[]): string[] {
-    const to = userEmail ?? "the user's own email address (ask them for it)"
-    return [
-        inboxes.length > 1
-            ? "The account already has several inboxes, which may be in use: ask the user which one to use, or create a new one with create_inbox. It is the agent's own address, not the user's mailbox."
-            : inboxes[0]
-              ? `Use ${inboxes[0]}, the account's only inbox, unless the user names another. It is the agent's own address, not the user's mailbox.`
-              : "Create the agent's inbox with create_inbox, with a username and displayName that fit what the user wants it for, and tell the user its address. It is the agent's own address, not the user's mailbox.",
-        `Offer to send ${to} a short hello from that inbox. With the user's yes, send it with send_message and ask them to reply; when they say they have, read the reply with list_threads and get_thread.`,
-        `Offer to also send ${to} a calendar invitation. With the user's yes, call create_event on that inbox for a 15-minute event such as "Hello from your agent" tomorrow, with the user as the only attendee, sendInvites true, and their time zone (ask if you do not know it). Once they accept it in their calendar, get_event shows their response.`,
-    ]
 }
 
 // ============================================================================
@@ -2260,8 +2154,6 @@ export const authRouter: express.RequestHandler = async (req, res, next) => {
                 clerkClientId: authInfo.clientId,
                 clerkTokenIssuedAt: extractIssuedAtFromClerkToken(token),
                 userAgent,
-                getStarted: inGetStartedTest(authInfo.extra.userId),
-                emailScope: authInfo.scopes.includes('email'),
             }
             return next()
         } catch (error) {
@@ -3101,8 +2993,6 @@ type ProtocolSnapshot = {
     initializeJson: Map<string, string>
     /** Serialized tools/list result. */
     toolsListJson: string
-    /** The same for a user in the get_started test. */
-    getStartedToolsListJson: string
     toolCount: number
     serializedTools: { name: string; json: string }[]
 }
@@ -3157,17 +3047,11 @@ export function loadProtocolSnapshot(): Promise<ProtocolSnapshot> {
             })
             initializeJson.set(protocolVersion, JSON.stringify(result))
         }
-        const toolsList = (await fullPathResult('tools/list')) as { tools: unknown[] }
-        const getStartedToolsList = (await fullPathResult('tools/list', undefined, {
-            kind: 'clerk',
-            clerkUserId: 'snapshot',
-            getStarted: true,
-        })) as { tools: { name: string }[] }
+        const toolsList = (await fullPathResult('tools/list')) as { tools: { name: string }[] }
         return {
-            serializedTools: getStartedToolsList.tools.map((tool) => ({ name: tool.name, json: JSON.stringify(tool) })),
+            serializedTools: toolsList.tools.map((tool) => ({ name: tool.name, json: JSON.stringify(tool) })),
             initializeJson,
             toolsListJson: JSON.stringify(toolsList),
-            getStartedToolsListJson: JSON.stringify(getStartedToolsList),
             toolCount: toolsList.tools.length,
         }
     })()
@@ -3177,12 +3061,11 @@ export function loadProtocolSnapshot(): Promise<ProtocolSnapshot> {
     return protocolSnapshot
 }
 
-/** The snapshot's tools/list answer for a caller: users in the get_started test get its catalog. */
+/** The snapshot's tools/list answer for a caller, cut to the tools it may use when they are known. */
 export function toolsListJsonFor(snapshot: ProtocolSnapshot, auth: AuthSource | undefined): string {
-    const onboarding = auth?.kind === 'clerk' && auth.getStarted
     const allowed = auth?.visibleTools
-    if (!allowed) return onboarding ? snapshot.getStartedToolsListJson : snapshot.toolsListJson
-    const tools = snapshot.serializedTools.filter(({ name }) => allowed.has(name) && (name !== 'get_started' || onboarding))
+    if (!allowed) return snapshot.toolsListJson
+    const tools = snapshot.serializedTools.filter(({ name }) => allowed.has(name))
     return `{"tools":[${tools.map(({ json }) => json).join(',')}]}`
 }
 

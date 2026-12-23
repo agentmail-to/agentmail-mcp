@@ -5,8 +5,16 @@ process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 const FAPI_HOST = 'example.clerk.accounts.dev'
 process.env.CLERK_PUBLISHABLE_KEY = `pk_test_${Buffer.from(`${FAPI_HOST}$`).toString('base64')}`
 process.env.CLERK_SECRET_KEY = 'sk_test_oauth_discovery'
-const { app, buildClerkAuthInfo, deriveClerkFapiUrl, protectedResourceMetadataFor, fetchClerkAuthServerMetadata } =
-    await import('../packages/server/build/index.js')
+const {
+    app,
+    authRouter,
+    buildClerkAuthInfo,
+    deriveClerkFapiUrl,
+    fetchClerkAuthServerMetadata,
+    loadProtocolSnapshot,
+    protectedResourceMetadataFor,
+    protocolFastPath,
+} = await import('../packages/server/build/index.js')
 
 // These three pieces used to come from @clerk/mcp-tools. The shapes are pinned
 // to what that library produced so clients see no change from owning them.
@@ -92,4 +100,19 @@ test('an accepted OAuth token becomes an MCP AuthInfo; anything incomplete is re
     const session = { auth: () => ({ isAuthenticated: true, tokenType: 'session_token', userId: 'u' }) }
     assert.equal(buildClerkAuthInfo(session, 'tok'), undefined, 'only OAuth tokens')
     assert.equal(buildClerkAuthInfo({}, 'tok'), undefined, 'no middleware ran')
+})
+
+test('an OAuth request gets the shared tools/list through authRouter and the fast path', async () => {
+    const req = {
+        headers: { authorization: 'Bearer oauth-token', accept: 'application/json' },
+        query: {},
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        auth: () => ({ isAuthenticated: true, tokenType: 'oauth_token', userId: 'user_1', clientId: 'c_1', scopes: ['openid'] }),
+    }
+    let sent
+    const res = { status: () => res, set: () => res, send: (text) => (sent = text) }
+    await authRouter(req, res, () => {})
+    await protocolFastPath(req, res, () => assert.fail('not served by the fast path'))
+    assert.equal(req.authSource.kind, 'clerk')
+    assert.equal(JSON.stringify(JSON.parse(sent).result), (await loadProtocolSnapshot()).toolsListJson)
 })
