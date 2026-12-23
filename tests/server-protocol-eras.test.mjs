@@ -81,7 +81,7 @@ test('a 2025-era client still negotiates the legacy era and works', async (t) =>
     assert.ok(tools.length > 30)
 })
 
-test('list_events and cached get_agenda calls use the same agenda endpoint in both protocol eras', async (t) => {
+test('list_events and get_agenda are both listed and use the same agenda endpoint in both protocol eras', async (t) => {
     const realFetch = globalThis.fetch
     const requests = []
     t.mock.method(globalThis, 'fetch', async (input, init) => {
@@ -94,7 +94,8 @@ test('list_events and cached get_agenda calls use the same agenda endpoint in bo
     for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         const client = await connect(t, mode)
         const { tools } = await client.listTools()
-        assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /get_agenda|Get Agenda/)
+        assert.equal(tools.find(tool => tool.name === 'get_agenda').title, 'Get Agenda')
+        assert.doesNotMatch(JSON.stringify(tools.filter(tool => tool.name !== 'get_agenda')) + client.getInstructions(), /get_agenda|Get Agenda/)
         const list = tools.find(tool => tool.name === 'list_events')
         assert.equal(list.title, 'List Events')
         assert.equal(list.annotations.readOnlyHint, true)
@@ -112,7 +113,7 @@ test('list_events and cached get_agenda calls use the same agenda endpoint in bo
     assert.equal(requests.length, 0)
 })
 
-test('respond_to_event and cached invitation calls submit the same RSVP in both protocol eras', async (t) => {
+test('respond_to_event and respond_to_invitation are both listed and submit the same RSVP in both protocol eras', async (t) => {
     const realFetch = globalThis.fetch
     const requests = []
     const eventId = 'a1d5c7e9-2b4f-4c6a-9e8d-3f7b1c5a9d20'
@@ -132,7 +133,10 @@ test('respond_to_event and cached invitation calls submit the same RSVP in both 
     for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         const client = await connect(t, mode)
         const { tools } = await client.listTools()
-        assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /respond_to_invitation|Respond to Invitation/)
+        assert.equal(tools.find(tool => tool.name === 'respond_to_invitation').title, 'Respond to Invitation')
+        // search_messages keeps its old definition too, which names respond_to_invitation.
+        const current = tools.filter(tool => !['respond_to_invitation', 'search_messages'].includes(tool.name))
+        assert.doesNotMatch(JSON.stringify(current) + client.getInstructions(), /respond_to_invitation|Respond to Invitation/)
         const respond = tools.find(tool => tool.name === 'respond_to_event')
         assert.equal(respond.title, 'Respond to Event')
         assert.equal(respond.annotations.idempotentHint, false)
@@ -261,8 +265,8 @@ test('each tools/list uses only the current credential across regions and both p
     for (const legacy of [true, false]) {
         const names = async (key) => (await list(key, legacy)).result.tools.map((tool) => tool.name)
         assert.deepEqual(await names('am_read'), [
-            'list_threads', 'get_thread', 'get_attachment',
-            'list_messages', 'get_message',
+            'list_threads', 'search_threads', 'get_thread', 'get_attachment',
+            'list_messages', 'search_messages', 'get_message',
         ])
         assert.deepEqual(await names('am_eu_send'), ['send_message', 'reply_to_message', 'forward_message'])
         assert.deepEqual(await names('am_empty'), [])

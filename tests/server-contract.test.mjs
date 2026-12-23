@@ -62,6 +62,15 @@ const coreTools = [
   'get_list_entry',
   'create_list_entry',
   'delete_list_entry',
+  // Old names of tools above, listed for ChatGPT. It offers its model a stored copy of the
+  // catalog and refuses to call a name that the live tools/list leaves out. Remove one only
+  // after ChatGPT itself offers the replacement.
+  'search_inboxes',
+  'search_threads',
+  'search_messages',
+  'search_apps',
+  'get_agenda',
+  'respond_to_invitation',
 ]
 const oauthTools = ['list_organizations', 'select_organization']
 // Always empty now: credential requirements are enforced by the API, not
@@ -100,7 +109,7 @@ test('get_thread exposes backward message pagination', () => {
 })
 
 test('tools that can email external recipients keep their confirmation hints', () => {
-  for (const name of ['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_event']) {
+  for (const name of ['create_draft', 'update_draft', 'create_event', 'update_event', 'delete_event', 'respond_to_event', 'respond_to_invitation']) {
     const { annotations } = manifest.tools.find((tool) => tool.name === name)
     assert.equal(annotations.destructiveHint, true, `${name} destructiveHint`)
     assert.equal(annotations.openWorldHint, true, `${name} openWorldHint`)
@@ -117,5 +126,7 @@ test('every API tool in the contract has an explicit discovery permission', asyn
   const { toolPermissions } = await import('../packages/server/build/tool-permissions.js')
   assert.equal(toolPermissions.list_events, 'calendar_event_read')
   assert.equal(toolPermissions.respond_to_event, 'calendar_event_update')
+  assert.equal(toolPermissions.get_agenda, toolPermissions.list_events)
+  assert.equal(toolPermissions.respond_to_invitation, toolPermissions.respond_to_event)
   assert.deepEqual(Object.keys(toolPermissions).sort(), [...coreTools, 'get_started'].sort())
 })
