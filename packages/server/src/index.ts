@@ -1391,20 +1391,14 @@ const AGENTMAIL_API_BASE = AGENTMAIL_API_URL ?? 'https://api.agentmail.to'
 // MCP Events' CallbackEndpointError: the callback URL failed verification.
 const CALLBACK_ENDPOINT_ERROR = -32015
 
-/**
- * The bearer for an API call made for this request, the region it authenticates
- * in, and for OAuth the user the subscription belongs to. The user travels as
- * `principal`; the API accepts it
- * from console credentials only, and revokes on it when the user leaves the
- * organization.
- */
-async function apiCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; principal?: string; canSelectOrganization: boolean }> {
+// The API derives event subscription ownership from this credential's verified identity.
+async function apiCredential(auth: AuthSource): Promise<{ bearer: string; region: Region; canSelectOrganization: boolean }> {
     if (auth.kind === 'apiKey') return { bearer: auth.apiKey, region: apiKeyRegion(auth.apiKey), canSelectOrganization: false }
     if (auth.kind === 'clerk') {
         const { jwt, region, canSelectOrganization } = await resolveClerkConsoleJwt(
             auth.clerkUserId, auth.clerkOrgId, auth.clerkClientId, auth.clerkTokenIssuedAt
         )
-        return { bearer: jwt, region, principal: `clerk_user:${auth.clerkUserId}`, canSelectOrganization }
+        return { bearer: jwt, region, canSelectOrganization }
     }
     throw new ProtocolError(-32600, 'Not authenticated. Sign in via OAuth or provide an AgentMail API key.')
 }
@@ -1488,7 +1482,7 @@ async function callEventsApi(
 ): Promise<unknown> {
     let response: Response
     try {
-        const { bearer, region, principal } = await apiCredential(auth)
+        const { bearer, region } = await apiCredential(auth)
         response = await fetch(`${apiEndpointFor(region)?.http ?? AGENTMAIL_API_BASE}/v0/mcp/${path}`, {
             method: body === undefined ? 'GET' : 'POST',
             headers: {
@@ -1496,7 +1490,7 @@ async function callEventsApi(
                 ...(body !== undefined && { 'Content-Type': 'application/json' }),
                 ...relayHeaders(auth.kind === 'none' ? undefined : auth.userAgent),
             },
-            ...(body !== undefined && { body: JSON.stringify(principal ? { ...body, principal } : body) }),
+            ...(body !== undefined && { body: JSON.stringify(body) }),
             signal,
         })
     } catch (error) {

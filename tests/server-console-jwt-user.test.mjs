@@ -12,6 +12,7 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 const CLERK_API = 'https://api.clerk.com'
 const AGENTMAIL_API = 'https://api.example.test'
 const identifiers = new Map() // Clerk user id → the identifier Clerk returns in their public user data
+const events = []
 const bearers = [] // the Authorization header of every AgentMail API request
 
 const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -57,6 +58,10 @@ globalThis.fetch = async (input, init) => {
     }
     if (url.origin === AGENTMAIL_API) {
         bearers.push(new Headers(init?.headers).get('authorization'))
+        if (url.pathname.startsWith('/v0/mcp/events/')) {
+            events.push({ path: url.pathname, body: JSON.parse(init.body), bearer: bearers.at(-1) })
+            return json({})
+        }
         return json({ count: 0, inboxes: [] })
     }
     throw new Error(`unexpected request ${url}`)
@@ -122,4 +127,27 @@ test('the email comes only from a membership of the same user', () => {
     assert.equal(userEmailFromMemberships([member('user_a', 'ada_lovelace')], 'user_a'), undefined)
     assert.equal(userEmailFromMemberships([member('user_a', null), { publicUserData: null }], 'user_a'), undefined)
     assert.equal(userEmailFromMemberships([], 'user_a'), undefined)
+})
+
+test('OAuth event subscriptions carry the owner only in the signed JWT', async (t) => {
+    const { z } = await import('../packages/server/node_modules/zod/index.js')
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    const server = createMcpServer({ kind: 'clerk', clerkUserId: 'user_events', clerkClientId: 'Y0enFZG3FF8IFxZr' }, { events: true })
+    const client = new Client({ name: 'events', version: '1' })
+    t.after(async () => { await client.close(); await server.close() })
+    await server.connect(b)
+    await client.connect(a)
+    const params = {
+        name: 'message.received',
+        arguments: { inboxId: 'test@example.com' },
+        delivery: { mode: 'webhook', url: 'https://example.test/events', secret: 'test-secret' },
+        principal: 'clerk_user:user_other',
+    }
+    for (const method of ['events/subscribe', 'events/unsubscribe']) {
+        await client.request({ method, params }, z.object({}))
+        const request = events.at(-1)
+        assert.equal(request.path, '/v0/mcp/' + method)
+        assert.equal(Object.hasOwn(request.body, 'principal'), false)
+        assert.equal(JSON.parse(Buffer.from(request.bearer.split('.')[1], 'base64url').toString()).user_id, 'user_events')
+    }
 })
