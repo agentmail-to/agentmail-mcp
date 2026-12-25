@@ -29,11 +29,13 @@ jobs:
     steps:
       - name: Require main
         run: test "$GITHUB_REF" = refs/heads/main
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.6.4
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -69,7 +71,7 @@ jobs:
       - name: Publish package
         if: steps.release.outputs.published != 'true'
         working-directory: packages/npm-stdio-bridge
-        run: npm publish --access public
+        run: npm publish --access public --provenance
       - name: Smoke-test the published bridge
         if: steps.release.outputs.published != 'true'
         env:
