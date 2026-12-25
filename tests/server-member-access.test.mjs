@@ -57,6 +57,17 @@ test('an Admin or Member who allowed Full access signs no claim, for 24 hours', 
     assert.equal(token.exp - token.iat, 24 * 60 * 60)
 })
 
+test('a custom profile can only inherit Agent Armor release from an explicit parent grant', async () => {
+    const profile = { ...readOnly('full'), permissions: { message_read: true, agent_armor_release: true } }
+    const org = await member('user_optin', {
+        privateMetadata: { custom_profiles: { cus_optin: profile }, oauth_client_profiles: { [CLIENT]: 'cus_optin' } },
+    })
+    const token = claims((await resolveClerkConsoleJwt('user_optin', org, CLIENT)).jwt)
+    assert.deepEqual(token.access, { permissions: { message_read: true } })
+    assert.deepEqual(narrowedClaim({ permissions: null }, profile), token.access)
+    assert.deepEqual(narrowedClaim({ permissions: { agent_armor_release: true } }, profile), { permissions: { agent_armor_release: true } })
+})
+
 test('a connection allowed with a custom profile signs it, for 15 minutes; another client keeps Full access', async () => {
     const org = await member('user_member', {
         privateMetadata: { custom_profiles: { cus_read: readOnly('full') }, oauth_client_profiles: { [CLIENT]: 'cus_read' } },
