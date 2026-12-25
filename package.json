@@ -14,5 +14,10 @@
     },
     "devDependencies": {
         "@modelcontextprotocol/client": "2.3.1"
+    },
+    "pnpm": {
+        "patchedDependencies": {
+            "agentmail@0.5.64": "patches/agentmail@0.5.64.patch"
+        }
     }
 }

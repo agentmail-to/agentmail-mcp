@@ -22,7 +22,7 @@ const credential = {
     password: 'private-value', user: { name: 'private-user' }, value: 'private-value',
 }
 const browser = {
-    browser_id: browserId, status: 'active', created_at: created, expires_at: '2026-12-19T15:15:00.000Z',
+    browser_id: browserId, status: 'active', autofill: true, created_at: created, expires_at: '2026-12-19T15:15:00.000Z',
     cdp_url: 'wss://example.com/private-cdp', live_url: 'https://example.com/private-live',
     extension_url: 'https://example.com/private-extension',
 }
@@ -124,11 +124,11 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(url.pathname, base)
             assert.equal(url.searchParams.get('page_token'), 'prev')
             assert.deepEqual(url.searchParams.getAll('status'), ['active', 'starting'])
-            const created = await call('create_browser', { ...scope, durationMinutes: 5, proxy: false })
+            const created = await call('create_browser', { ...scope, durationMinutes: 5, proxy: false, autofill: false })
             const start = requests.shift()
             assert.equal(start.url.pathname, base)
             assert.equal(start.request.method, 'POST')
-            assert.deepEqual(await start.request.json(), { duration_minutes: 5, proxy: false })
+            assert.deepEqual(await start.request.json(), { duration_minutes: 5, proxy: false, autofill: false })
             const detail = await call('get_browser', { ...scope, browserId })
             assert.equal(requests.shift().url.pathname, base + '/' + browserId)
             for (const result of [created, detail]) {
@@ -136,6 +136,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
                 assert.equal(result.structuredContent.liveUrl, browser.live_url)
                 assert.equal(result.structuredContent.cdpUrl, browser.cdp_url)
                 assert.equal(result.structuredContent.extensionUrl, browser.extension_url)
+                assert.equal(result.structuredContent.autofill, true)
             }
             const stopped = await call('update_browser', { ...scope, browserId, status: 'stopped' })
             assert.equal(stopped.structuredContent.status, 'stopped')
