@@ -139,6 +139,9 @@ export function accessClaim(profile: AccessProfile): ConsoleAccessClaim {
  */
 export function narrowedClaim(parent: ConsoleAccessClaim | undefined, profile: AccessProfile): ConsoleAccessClaim | null {
     const own = accessClaim(profile)
+    // Full access excludes opt-in grants. A member-created profile can only inherit
+    // Agent Armor release from an explicit grant on an admin-assigned parent.
+    if (parent?.permissions == null && own.permissions) delete own.permissions.agent_armor_release
     const permissions =
         parent?.permissions == null
             ? own.permissions
