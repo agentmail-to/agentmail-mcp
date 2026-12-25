@@ -89,9 +89,9 @@ without checking capabilities (Manufact request log, 2026-10-11). Serving them
 only on the modern path made every ChatGPT subscription fail with `-32601`.
 
 The server only forwards: each method calls the AgentMail API's `/v0/mcp/*`
-route with the caller's own credential (the API key, or for OAuth the console
-JWT plus `principal: clerk_user:<id>`, the user the subscription belongs to)
-and maps the answer to JSON-RPC. The API owns the catalog,
+route with the caller's credential and maps the answer to JSON-RPC. The API
+derives ownership from the key ID or the signed `user_id` in an OAuth
+connection's console JWT. The API owns the catalog,
 authorization, callback verification, storage, delivery and revocation. Error
 mapping: `422` with `reason` → `-32015` CallbackEndpointError (`data.reason`);
 `400`/`404` → `-32602`; `401`/`403` → `-32600` with the API message;
