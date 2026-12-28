@@ -1,0 +1,62 @@
+diff --git a/dist/cjs/api/resources/browsers/types/CreateBrowserRequest.d.ts b/dist/cjs/api/resources/browsers/types/CreateBrowserRequest.d.ts
+index d48e7e3823d35d16b21fc84485a102cc865006dd..3d1c881e1cbeee91206d53607a931e9719b633d2 100644
+--- a/dist/cjs/api/resources/browsers/types/CreateBrowserRequest.d.ts
++++ b/dist/cjs/api/resources/browsers/types/CreateBrowserRequest.d.ts
+@@ -3,4 +3,5 @@ export interface CreateBrowserRequest {
+     durationMinutes?: AgentMail.BrowserDurationMinutes;
+     stealth?: boolean;
+     proxy?: boolean;
++    autofill?: boolean;
+ }
+diff --git a/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.d.ts b/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.d.ts
+index a609f9c2c065c8fa157eafd3c4477bf96c92b274..8d2d8eec138db66840d317363d4495431d58e906 100644
+--- a/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.d.ts
++++ b/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.d.ts
+@@ -8,5 +8,6 @@ export declare namespace CreateBrowserRequest {
+         duration_minutes?: BrowserDurationMinutes.Raw | null;
+         stealth?: boolean | null;
+         proxy?: boolean | null;
++        autofill?: boolean | null;
+     }
+ }
+diff --git a/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.js b/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.js
+index 29a000595f8ef020c06b49dc3b81d9a123ff4221..2bc6b2745f62d1b000d785f6df52f256b67163e9 100644
+--- a/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.js
++++ b/dist/cjs/serialization/resources/browsers/types/CreateBrowserRequest.js
+@@ -41,4 +41,5 @@ exports.CreateBrowserRequest = core.serialization.object({
+     durationMinutes: core.serialization.property("duration_minutes", BrowserDurationMinutes_js_1.BrowserDurationMinutes.optional()),
+     stealth: core.serialization.boolean().optional(),
+     proxy: core.serialization.boolean().optional(),
++    autofill: core.serialization.boolean().optional(),
+ });
+diff --git a/dist/esm/api/resources/browsers/types/CreateBrowserRequest.d.mts b/dist/esm/api/resources/browsers/types/CreateBrowserRequest.d.mts
+index 519ce8279710c5890359bf9759bd48061e9a2ba2..05690c372eccb6aa660a31766ebfc8427de9c3e3 100644
+--- a/dist/esm/api/resources/browsers/types/CreateBrowserRequest.d.mts
++++ b/dist/esm/api/resources/browsers/types/CreateBrowserRequest.d.mts
+@@ -3,4 +3,5 @@ export interface CreateBrowserRequest {
+     durationMinutes?: AgentMail.BrowserDurationMinutes;
+     stealth?: boolean;
+     proxy?: boolean;
++    autofill?: boolean;
+ }
+diff --git a/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.d.mts b/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.d.mts
+index 723f8e7a9147967a420281a177e5a8be0e659f3d..138668dfcb9624aa84e3b31d36db2008de188e85 100644
+--- a/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.d.mts
++++ b/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.d.mts
+@@ -8,5 +8,6 @@ export declare namespace CreateBrowserRequest {
+         duration_minutes?: BrowserDurationMinutes.Raw | null;
+         stealth?: boolean | null;
+         proxy?: boolean | null;
++        autofill?: boolean | null;
+     }
+ }
+diff --git a/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.mjs b/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.mjs
+index 4a0ef13fac237779cff9c640899f47e2edfe5be5..4f68c8a50a7091926481c2d2392590504297a533 100644
+--- a/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.mjs
++++ b/dist/esm/serialization/resources/browsers/types/CreateBrowserRequest.mjs
+@@ -5,4 +5,5 @@ export const CreateBrowserRequest = core.serialization.object({
+     durationMinutes: core.serialization.property("duration_minutes", BrowserDurationMinutes.optional()),
+     stealth: core.serialization.boolean().optional(),
+     proxy: core.serialization.boolean().optional(),
++    autofill: core.serialization.boolean().optional(),
+ });
