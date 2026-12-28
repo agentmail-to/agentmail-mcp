@@ -64,8 +64,8 @@ const create = scopedTool({
     inputSchema: {
         ...scope,
         durationMinutes: z.int().min(1).max(60).optional().describe('Session lifetime in minutes, default 15.'),
-        stealth: z.boolean().optional().describe('Use a randomized device profile. Off by default.'),
-        proxy: z.boolean().optional().describe('Route traffic through a metered residential proxy. Off by default.'),
+        stealth: z.boolean().optional().describe('Use a randomized device profile. On by default. Set false for a standard 1920×1080 window that can be resized.'),
+        proxy: z.boolean().optional().describe('Route traffic through a metered US residential proxy. On by default. Set false to connect directly.'),
         autofill: z.boolean().optional().describe('Fill a site’s password and code on its own when the scope holds exactly one account for the site. On by default. Set false if you type passwords yourself.'),
     },
     outputSchema: detail,
