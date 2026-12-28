@@ -9,6 +9,7 @@ const browser = {
     status: z.string().describe('Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart.'),
     stealth: z.boolean().optional().describe('Whether the session uses a randomized device profile.'),
     proxy: z.boolean().optional().describe('Whether traffic is routed through a residential proxy.'),
+    autofill: z.boolean().optional().describe('Whether the browser fills sign-ins on its own.'),
     stoppedAt: z.string().optional().describe('UTC timestamp when the session was stopped.'),
 }
 const detail = {
@@ -58,15 +59,18 @@ const get = scopedTool({
 const create = scopedTool({
     name: 'create_browser',
     title: 'Create Browser',
-    description: 'Start a hosted browser session and return its private control links. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying.',
+    description: 'Start a hosted browser session and return its private control links. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying. Before typing into a sign-in form, check whether its fields were already filled instead of waiting a fixed time, since typing adds to a filled value.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
         ...scope,
         durationMinutes: z.int().min(1).max(60).optional().describe('Session lifetime in minutes, default 15.'),
         stealth: z.boolean().optional().describe('Use a randomized device profile. Off by default.'),
         proxy: z.boolean().optional().describe('Route traffic through a metered residential proxy. Off by default.'),
+        autofill: z.boolean().optional().describe('Fill a site’s password and code on its own when the scope holds exactly one account for the site. On by default. Set false if you type passwords yourself.'),
     },
     outputSchema: detail,
+    // SDK 0.5.64 strips autofill from the request; patches/agentmail@0.5.64.patch adds it. Drop the patch when
+    // agentmail is bumped to a release generated with autofill on CreateBrowserRequest.
     async call(client, { inboxId, podId, ...options }) {
         if (inboxId) return client.inboxes.browsers.create(inboxId, options)
         if (podId) return client.pods.browsers.create(podId, options)

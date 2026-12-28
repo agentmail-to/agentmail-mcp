@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:214fefe7a4bcfdb2a14703ae3424162a06a1aa8c956c6b0b34727e3c61645887",
+  "digest": "sha256:24495fec78e4b296784a25171bc10398cba28ebf8124b6e1824274a3fd642203",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9440,6 +9440,10 @@
                   "description": "Whether traffic is routed through a residential proxy.",
                   "type": "boolean"
                 },
+                "autofill": {
+                  "description": "Whether the browser fills sign-ins on its own.",
+                  "type": "boolean"
+                },
                 "stoppedAt": {
                   "description": "UTC timestamp when the session was stopped.",
                   "type": "string"
@@ -9539,6 +9543,10 @@
             "description": "Whether traffic is routed through a residential proxy.",
             "type": "boolean"
           },
+          "autofill": {
+            "description": "Whether the browser fills sign-ins on its own.",
+            "type": "boolean"
+          },
           "stoppedAt": {
             "description": "UTC timestamp when the session was stopped.",
             "type": "string"
@@ -9569,7 +9577,7 @@
     {
       "name": "create_browser",
       "title": "Create Browser",
-      "description": "Start a hosted browser session and return its private control links. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying.",
+      "description": "Start a hosted browser session and return its private control links. This consumes plan capacity and may incur charges. Confirm the scope and options first. Never share control links. If the outcome is unclear, check list_browsers for starting and active sessions before retrying. Before typing into a sign-in form, check whether its fields were already filled instead of waiting a fixed time, since typing adds to a filled value.",
       "inputSchema": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9598,6 +9606,10 @@
           },
           "proxy": {
             "description": "Route traffic through a metered residential proxy. Off by default.",
+            "type": "boolean"
+          },
+          "autofill": {
+            "description": "Fill a site’s password and code on its own when the scope holds exactly one account for the site. On by default. Set false if you type passwords yourself.",
             "type": "boolean"
           }
         }
@@ -9644,6 +9656,10 @@
           },
           "proxy": {
             "description": "Whether traffic is routed through a residential proxy.",
+            "type": "boolean"
+          },
+          "autofill": {
+            "description": "Whether the browser fills sign-ins on its own.",
             "type": "boolean"
           },
           "stoppedAt": {
@@ -9752,6 +9768,10 @@
           },
           "proxy": {
             "description": "Whether traffic is routed through a residential proxy.",
+            "type": "boolean"
+          },
+          "autofill": {
+            "description": "Whether the browser fills sign-ins on its own.",
             "type": "boolean"
           },
           "stoppedAt": {
