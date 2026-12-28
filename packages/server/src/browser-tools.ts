@@ -63,8 +63,8 @@ const create = scopedTool({
     inputSchema: {
         ...scope,
         durationMinutes: z.int().min(1).max(60).optional().describe('Session lifetime in minutes, default 15.'),
-        stealth: z.boolean().optional().describe('Use a randomized device profile. Off by default.'),
-        proxy: z.boolean().optional().describe('Route traffic through a metered residential proxy. Off by default.'),
+        stealth: z.boolean().optional().describe('Use a randomized device profile. On by default. Set false for a fixed, resizable 1920×1080 window.'),
+        proxy: z.boolean().optional().describe('Route traffic through a metered US residential proxy. On by default. Set false to connect directly.'),
     },
     outputSchema: detail,
     async call(client, { inboxId, podId, ...options }) {
