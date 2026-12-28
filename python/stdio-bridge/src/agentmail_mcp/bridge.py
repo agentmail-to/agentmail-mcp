@@ -1,19 +1,27 @@
 import argparse
 import os
 import sys
+from datetime import timedelta
 from importlib.metadata import version
 from typing import Any
 
 import anyio
 import httpx
 import mcp.server.stdio
-from mcp import ClientSession, types
+from mcp import ClientSession, McpError, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 
 ENDPOINT = "https://mcp.agentmail.to/mcp"
 VERSION = version("agentmail-mcp")
+
+# The hosted server allows 30s per request. A quiet SSE stream can carry
+# its first result near that deadline. Keep connect/write/pool limits short.
+HTTP_TIMEOUT = httpx.Timeout(5.0, read=35.0)
+# An incomplete SSE stream can end without delivering a JSON-RPC response.
+# Bound that wait independently of the transport's inactivity timeout.
+RESPONSE_TIMEOUT = timedelta(seconds=40)
 
 
 class Bridge:
@@ -57,12 +65,23 @@ class Bridge:
 
         # ponytail: MCP 1.28.1 hides outgoing request IDs; use the released
         # cancel_on_abandon API instead of private internals when available.
-        return await self._remote().call_tool(
-            name,
-            arguments,
-            progress_callback=progress if progress_token is not None else None,
-            meta=meta,
-        )
+        try:
+            return await self._remote().call_tool(
+                name,
+                arguments,
+                progress_callback=progress if progress_token is not None else None,
+                meta=meta,
+            )
+        except McpError as exc:
+            if exc.error.code != httpx.codes.REQUEST_TIMEOUT:
+                raise
+            return types.CallToolResult(
+                isError=True,
+                content=[types.TextContent(
+                    type="text",
+                    text="Timed out waiting for the hosted tool. It may have completed. Check its outcome before retrying.",
+                )],
+            )
 
     async def remote_message(self, message: Any) -> None:
         if (
@@ -101,11 +120,12 @@ async def run(api_key: str, selected_tools: frozenset[str] | None = None) -> Non
         "User-Agent": f"agentmail-mcp-python/{VERSION}",
         "X-AgentMail-MCP-Bridge": f"python/{VERSION}",
     }
-    async with httpx.AsyncClient(headers=headers, follow_redirects=False) as http:
+    async with httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=HTTP_TIMEOUT) as http:
         async with streamable_http_client(ENDPOINT, http_client=http) as (read, write, _):
             async with ClientSession(
                 read,
                 write,
+                read_timeout_seconds=RESPONSE_TIMEOUT,
                 message_handler=bridge.remote_message,
                 client_info=types.Implementation(name="agentmail-mcp-python", version=VERSION),
             ) as remote:
