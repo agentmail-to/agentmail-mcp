@@ -250,7 +250,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         const { call } = await setup(t, mode, ['browser_create'], async (_, request) => {
             if ((await request.json()).proxy) return Response.json({
                 name: 'ForbiddenError', code: 'forbidden', message: 'Proxy browsers are not included in this plan',
-                fix: 'Create the browser without proxy.', live_url: browser.live_url,
+                fix: 'Create the browser with proxy set to false.', live_url: browser.live_url,
             }, { status: 403 })
             return Response.json({
                 name: 'LimitExceededError', code: 'limit_exceeded', resource: 'browser_time', limit: 3600,

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:984475120f49a6c58c8e9767efdd6e296b8f598003c8db82d06f4caff0275d15",
+  "digest": "sha256:d89cd87fc5b9d927b95ea11df1eda5bd11b0fbc56a4e7a62817c3e63f84d47af",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9593,7 +9593,7 @@
             "maximum": 60
           },
           "stealth": {
-            "description": "Use a randomized device profile. On by default. Set false for a fixed, resizable 1920×1080 window.",
+            "description": "Use a randomized device profile. On by default. Set false for a standard 1920×1080 window that can be resized.",
             "type": "boolean"
           },
           "proxy": {
