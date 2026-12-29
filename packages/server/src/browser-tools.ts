@@ -69,8 +69,6 @@ const create = scopedTool({
         autofill: z.boolean().optional().describe('Fill a site’s password and code on its own when the scope holds exactly one account for the site. On by default. Set false if you type passwords yourself.'),
     },
     outputSchema: detail,
-    // SDK 0.5.64 strips autofill from the request; patches/agentmail@0.5.64.patch adds it. Drop the patch when
-    // agentmail is bumped to a release generated with autofill on CreateBrowserRequest.
     async call(client, { inboxId, podId, ...options }) {
         if (inboxId) return client.inboxes.browsers.create(inboxId, options)
         if (podId) return client.pods.browsers.create(podId, options)
