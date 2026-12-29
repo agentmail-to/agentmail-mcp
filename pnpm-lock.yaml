@@ -16,11 +16,6 @@ overrides:
   cross-spawn@7: ^7.1.1
   ws@8: ^8.23.0
 
-patchedDependencies:
-  agentmail@0.5.64:
-    hash: 03e280a8056921049ee4b5066e012497086481c8c36d76914bd166f861909cdf
-    path: patches/agentmail@0.5.64.patch
-
 importers:
 
   .:
@@ -54,8 +49,8 @@ importers:
         specifier: 2.3.1
         version: 2.3.1
       agentmail:
-        specifier: 0.5.64
-        version: 0.5.64(patch_hash=03e280a8056921049ee4b5066e012497086481c8c36d76914bd166f861909cdf)
+        specifier: 0.5.71
+        version: 0.5.71
       agentmail-toolkit:
         specifier: 0.18.0
         version: 0.18.0(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7))
@@ -212,8 +207,8 @@ packages:
       langchain:
         optional: true
 
-  agentmail@0.5.64:
-    resolution: {integrity: sha512-N4pkTwRNVKNvxJSzxThLcdrP7o68BuAx8qhuDj22o+ZoSdhkONH36kdjQLCGvxcXUgWJLyWKsjKjL2+GyqBXeg==}
+  agentmail@0.5.71:
+    resolution: {integrity: sha512-zCoUOo3ouhq+C9q922AhGbkwFnygoNW21afPIX/rdMA+9aQaKc3X0ZOHVzNW2794yo0vsyKQEMc2l8eNMd+/XQ==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
       '@x402/fetch': ^2
@@ -814,7 +809,7 @@ snapshots:
 
   agentmail-toolkit@0.18.0(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7)):
     dependencies:
-      agentmail: 0.5.64(patch_hash=03e280a8056921049ee4b5066e012497086481c8c36d76914bd166f861909cdf)
+      agentmail: 0.5.71
       jszip: 3.10.1
       unpdf: 1.6.2
       zod: 4.6.7
@@ -826,7 +821,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  agentmail@0.5.64(patch_hash=03e280a8056921049ee4b5066e012497086481c8c36d76914bd166f861909cdf):
+  agentmail@0.5.71:
     dependencies:
       ws: 8.23.2
     transitivePeerDependencies:
