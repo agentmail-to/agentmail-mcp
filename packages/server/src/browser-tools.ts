@@ -9,7 +9,7 @@ const browser = {
     status: z.string().describe('Current state, such as starting, active, stopped or expired. Stopped and expired sessions cannot restart.'),
     stealth: z.boolean().optional().describe('Whether the session uses a randomized device profile.'),
     proxy: z.boolean().optional().describe('Whether traffic is routed through a residential proxy.'),
-    autofill: z.boolean().optional().describe('Whether the browser fills sign-ins on its own.'),
+    autofill: z.boolean().optional().describe('Whether the browser fills a site’s password and code on its own.'),
     stoppedAt: z.string().optional().describe('UTC timestamp when the session was stopped.'),
 }
 const detail = {

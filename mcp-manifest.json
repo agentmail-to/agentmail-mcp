@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:a9fe5a463f3fac6d8c45a4895d060a7fe4756dca6eedb79ad833a8801abf2472",
+  "digest": "sha256:5ab97813846e96d20210ff0fe5ae0c7b56afccf223a32165c1d85a34e11961a1",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9441,7 +9441,7 @@
                   "type": "boolean"
                 },
                 "autofill": {
-                  "description": "Whether the browser fills sign-ins on its own.",
+                  "description": "Whether the browser fills a site’s password and code on its own.",
                   "type": "boolean"
                 },
                 "stoppedAt": {
@@ -9544,7 +9544,7 @@
             "type": "boolean"
           },
           "autofill": {
-            "description": "Whether the browser fills sign-ins on its own.",
+            "description": "Whether the browser fills a site’s password and code on its own.",
             "type": "boolean"
           },
           "stoppedAt": {
@@ -9659,7 +9659,7 @@
             "type": "boolean"
           },
           "autofill": {
-            "description": "Whether the browser fills sign-ins on its own.",
+            "description": "Whether the browser fills a site’s password and code on its own.",
             "type": "boolean"
           },
           "stoppedAt": {
@@ -9771,7 +9771,7 @@
             "type": "boolean"
           },
           "autofill": {
-            "description": "Whether the browser fills sign-ins on its own.",
+            "description": "Whether the browser fills a site’s password and code on its own.",
             "type": "boolean"
           },
           "stoppedAt": {
