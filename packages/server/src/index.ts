@@ -1188,6 +1188,7 @@ const TOOL_LISTINGS = [
     ...STATIC_TOOLS.flatMap(calendarToolListings),
     ...[...credentialTools, ...credentialActions, ...browserTools].map(tool => [tool.name, tool] as const),
 ]
+const CATALOG_TOOL_NAMES = new Set(TOOL_LISTINGS.map(([name]) => name))
 
 // The two places new accounts stall (request logs, November 2026): the agent lists inboxes, finds
 // none and stops, or goes on to read or send with an inbox the account doesn't have. The server
@@ -2439,10 +2440,9 @@ const statelessMethodGuard: express.RequestHandler = (req, res, next) => {
 // ============================================================================
 // Admission control
 //
-// Every in-flight POST pins a whole per-request graph: a fresh McpServer with
-// all tools registered, a transport, and req/res. That is cheap in isolation
-// (~0.3 ms to build) and the box sustains hundreds of requests per second while
-// concurrency stays bounded. It stops being cheap when concurrency does not.
+// Each POST reaching the SDK pins a fresh McpServer, a transport, and req/res.
+// The box sustains hundreds of requests per second while concurrency stays
+// bounded. It stops being cheap when concurrency does not.
 //
 // The 2026-08-19 outage was that unbounded case. A latency blip pushed clients
 // into timeout-and-retry, retries raised concurrency, concurrency raised the
@@ -3014,6 +3014,16 @@ export const mcpHandler: express.RequestHandler = async (req, res) => {
         return
     }
     try {
+        // This server handles one exchange. Reuse the registration filter for
+        // known calls only. Unknown names need the normal catalog since the SDK
+        // installs its call handler on first registration. Keep the existing
+        // scope for discovery and the separate OAuth-only registration gates.
+        const auth = req.authSource ?? { kind: 'none' as const }
+        const name: unknown = req.body?.method === 'tools/call' ? req.body.params?.name : undefined
+        const source = !auth.visibleTools && typeof name === 'string' && CATALOG_TOOL_NAMES.has(name)
+            ? { ...auth, visibleTools: new Set([name]) }
+            : auth
+
         // authRouter already installed an AuthInfo for OAuth requests; keep its
         // fields and add the resolved auth source. API-key and unauthenticated
         // requests get a minimal AuthInfo carrying only the source.
@@ -3022,7 +3032,7 @@ export const mcpHandler: express.RequestHandler = async (req, res) => {
             token: existing?.token ?? '',
             clientId: existing?.clientId ?? '',
             scopes: existing?.scopes ?? [],
-            extra: { ...(existing?.extra ?? {}), [AUTH_SOURCE_KEY]: req.authSource ?? { kind: 'none' } },
+            extra: { ...(existing?.extra ?? {}), [AUTH_SOURCE_KEY]: source },
         }
         ;(req as unknown as { auth: AuthInfo }).auth = authInfo
         // express.json already consumed the stream; hand the parsed body over.
