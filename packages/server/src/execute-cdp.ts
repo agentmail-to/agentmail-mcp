@@ -6,9 +6,9 @@ import { scope, scopedTool } from './scoped-tools.js'
 
 // What the model gets back as text, under Claude Code's default limit on MCP output and far under the API's 5.5 MB.
 export const MAX_TEXT = 40_000
-// The lease's 429 is retried until this far into the call, so a call that then runs (up to 18 s) still answers inside
-// the server's 30 s request limit.
-export const BUSY_RETRY_MS = 8_000
+// The lease's 429 is retried while the retry starts this far into the call at the latest, so the request it sends (up
+// to 22 s) still answers inside the server's 30 s request limit.
+export const BUSY_RETRY_MS = 6_000
 const BUSY_WAIT_MS = 2_000
 // The API's Lambda times out at 20 s.
 const REQUEST_TIMEOUT_SECONDS = 22
@@ -73,6 +73,8 @@ export function readImage(bytes: Buffer): Image | undefined {
 }
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+// canvas.toDataURL() and <img src> values carry the base64 after this prefix.
+const DATA_URL = /^data:image\/(?:png|jpeg|webp);base64,/
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
@@ -81,14 +83,15 @@ type Content = { type: 'text'; text: string } | { type: 'image'; data: string; m
 // conversation, so one too large is sent as no image, and its place says to retake it smaller.
 export function extractImages(value: unknown, images: { data: string; mimeType: string }[]): unknown {
     if (typeof value === 'string') {
-        if (value.length < MIN_IMAGE_BASE64 || value.length % 4 !== 0 || !BASE64.test(value)) return value
-        const image = readImage(Buffer.from(value.slice(0, 64 * 1024), 'base64')) ?? readImage(Buffer.from(value, 'base64'))
+        const data = value.replace(DATA_URL, '')
+        if (data.length < MIN_IMAGE_BASE64 || data.length % 4 !== 0 || !BASE64.test(data)) return value
+        const image = readImage(Buffer.from(data.slice(0, 64 * 1024), 'base64')) ?? readImage(Buffer.from(data, 'base64'))
         if (!image) return value
         const { mimeType, width, height } = image
-        if (value.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || !width || !height)
+        if (data.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || !width || !height)
             return `[${mimeType} ${width}×${height}, not sent: over ${MAX_IMAGE_SIDE} px a side or 5 MB. Retake it smaller, with clip or a scale.]`
         if (images.length >= MAX_IMAGES) return `[${mimeType} ${width}×${height}, not sent: a reply sends at most ${MAX_IMAGES} images]`
-        images.push({ data: value, mimeType })
+        images.push({ data, mimeType })
         return `[image ${images.length}: ${mimeType} ${width}×${height}, sent as an image]`
     }
     if (Array.isArray(value)) return value.map(entry => extractImages(entry, images))
@@ -115,11 +118,20 @@ function fit(payload: Record<string, unknown>) {
     if (JSON.stringify(withoutLogs).length <= MAX_TEXT) return { shown: withoutLogs, images }
     const { result: _result, error, ...rest } = shown
     const kept = error as { name: string; message: string; stack?: string } | undefined
+    // A thrown error can itself be past the cap, so its parts are cut to a share of it.
+    const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
     return {
         shown: {
             ...rest,
             logs: [],
-            error: kept ? { ...kept, message: `${kept.message} (Result and logs were dropped: ${OVER}.)` } : resultTooLarge,
+            error: kept
+                ? {
+                      ...kept,
+                      name: cut(String(kept.name), 200),
+                      message: `${cut(String(kept.message), MAX_TEXT / 4)} (Result and logs were dropped: ${OVER}.)`,
+                      ...(kept.stack === undefined ? {} : { stack: cut(String(kept.stack), MAX_TEXT / 4) }),
+                  }
+                : resultTooLarge,
         },
         images: [],
     }

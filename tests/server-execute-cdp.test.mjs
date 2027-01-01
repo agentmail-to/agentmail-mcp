@@ -118,8 +118,8 @@ test('stops retrying the busy browser past its budget', async (t) => {
     const result = await pending
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /Another call is running on this browser \(HTTP 429/)
-    // At 0, 2, 4 and 6 s: one more would end past the 8 s budget.
-    assert.equal(requests.length, 4)
+    // At 0, 2 and 4 s, with the last 429 read at 6 s: one more would start past the 6 s budget.
+    assert.equal(requests.length, 3)
 })
 
 test('never retries a failure that may follow a run, and says the code may have run', async (t) => {
@@ -186,6 +186,23 @@ test('keeps an error the code threw when the reply is past the cap', async (t) =
 })
 
 // A bare null reads as no result, as the SDK reads an optional field; nulls inside it are the code's data.
+test('cuts an error too large to fit the cap', async (t) => {
+    const error = { name: 'Error', message: 'm'.repeat(60_000), stack: 's'.repeat(20_000) }
+    const { call } = await setup(t, () => reply({ error }))
+    const result = await call({ browserId, code: 'throw big' })
+    assert.ok(result.content[0].text.length <= MAX_TEXT, String(result.content[0].text.length))
+    assert.match(result.structuredContent.error.message, /^m+… \(Result and logs were dropped/)
+    assert.match(result.structuredContent.error.stack, /^s+…$/)
+})
+
+test('returns a data URL image as an image', async (t) => {
+    const data = png(800, 600)
+    const { call } = await setup(t, () => reply({ result: `data:image/png;base64,${data}` }))
+    const result = await call({ browserId, code: 'return canvas.toDataURL()' })
+    assert.deepEqual(result.content[1], { type: 'image', data, mimeType: 'image/png' })
+    assert.equal(result.structuredContent.result, '[image 1: image/png 800×600, sent as an image]')
+})
+
 test('keeps the nulls inside what the code returned', async (t) => {
     const { call } = await setup(t, () => reply({ result: { a: null, b: [1, null], c: { d: null } } }))
     assert.deepEqual((await call({ browserId, code: 'return x' })).structuredContent.result, { a: null, b: [1, null], c: { d: null } })
