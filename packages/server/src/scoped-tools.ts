@@ -89,7 +89,9 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
             } catch (error) {
                 const failure = api.error ?? safeError(error)
                 const status = api.error?.status
-                if (!config.annotations.idempotentHint && !(error instanceof InputError) && (!status || status === 408 || status >= 500)) {
+                // An API error that says nothing ran (execute's setup failures) needs no caution.
+                const nothingRan = /nothing ran \(HTTP 5\d\d\b/.test(api.error?.message ?? '')
+                if (!config.annotations.idempotentHint && !(error instanceof InputError) && !nothingRan && (!status || status === 408 || status >= 500)) {
                     failure.message += ` Do not retry automatically. ${recovery(config.name, result)}`
                 }
                 throw failure

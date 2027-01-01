@@ -136,6 +136,26 @@ test('never retries a failure that may follow a run, and says the code may have 
     }
 })
 
+test('adds no caution when the API says nothing ran', async (t) => {
+    const body = { name: 'BadGatewayError', code: 'bad_gateway', message: "The browser's controller tab couldn't be set up, so nothing ran" }
+    const { call, requests } = await setup(t, () => Response.json(body, { status: 502 }))
+    const result = await call({ browserId, code: 'return 1' })
+    assert.equal(result.isError, true)
+    assert.equal(requests.length, 1)
+    assert.match(result.content[0].text, /so nothing ran \(HTTP 502/)
+    assert.doesNotMatch(result.content[0].text, /may have run/)
+})
+
+test('sends no image from a log line or error message', async (t) => {
+    // The API cuts both at 1,000 characters, which can leave an image's header.
+    const cut = png(1280, 720).slice(0, 1000)
+    const { call } = await setup(t, () => reply({ logs: [{ level: 'log', text: cut }], error: { name: 'Error', message: cut } }))
+    const result = await call({ browserId, code: 'console.log(shot.data)' })
+    assert.equal(result.content.length, 1)
+    assert.equal(result.structuredContent.logs[0].text, cut)
+    assert.equal(result.structuredContent.error.message, cut)
+})
+
 test('returns a screenshot as an image, and its place in the JSON says so', async (t) => {
     const data = png(800, 600)
     const { call } = await setup(t, () => reply({ result: { shot: data, note: 'x'.repeat(1200) } }))

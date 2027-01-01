@@ -112,7 +112,8 @@ const resultTooLarge = {
 // code didn't run to the end: only a result that was returned is a ResultTooLargeError.
 function fit(payload: Record<string, unknown>) {
     const images: { data: string; mimeType: string }[] = []
-    const shown = extractImages(payload, images) as Record<string, unknown>
+    // Only the returned value: a log line or error message cut at 1,000 characters can start like an image and isn't one.
+    const shown = 'result' in payload ? { ...payload, result: extractImages(payload.result, images) } : payload
     if (JSON.stringify(shown).length <= MAX_TEXT) return { shown, images }
     const withoutLogs = { ...shown, logs: [{ level: 'warn', text: `Logs were dropped: ${OVER}.` }] }
     if (JSON.stringify(withoutLogs).length <= MAX_TEXT) return { shown: withoutLogs, images }
@@ -159,9 +160,10 @@ const DESCRIPTION = [
     'next call then starts with globalThis empty. requestAnimationFrame may not fire.',
     'Returned base64 PNG, JPEG or WebP (Page.captureScreenshot data) comes back as an image: keep it under 2000 px a side.',
     'Bring a tab to the front with Target.activateTarget before screencasting it.',
-    'Replies over 40,000 characters drop result and logs though the code ran: return slices. Stack line numbers are 3',
-    'more than in your code. Pass reset: true if the controller itself seems broken.',
-    'A failed call may still have run: check the page before repeating clicks or submits.',
+    'Replies over 40,000 characters drop logs, then the result, though the code ran: return slices. Stack line numbers',
+    'are 3 more than in your code. Pass reset: true if the controller itself seems broken.',
+    "A call the region's limit throttles gets the gateway's 5xx. A failed call may still have run: check the page before",
+    'repeating clicks or submits.',
 ].join(' ')
 
 export const executeCdp = scopedTool({
