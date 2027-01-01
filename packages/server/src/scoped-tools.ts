@@ -67,9 +67,9 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
     outputSchema: z.ZodRawShape
     annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }
     call: (client: AgentMailClient, args: z.infer<z.ZodObject<T>>, api: ToolResponse) => Promise<unknown>
-    // Shapes a tool's result for the model, when it is more than its JSON, such as images.
     // Keeps null values in the result, for a tool whose result is data the caller chose, not an API record.
     keepNulls?: boolean
+    // Shapes a tool's result for the model, when it is more than its JSON, such as images.
     present?: (payload: Record<string, unknown>) => { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; structuredContent: Record<string, unknown> }
 }) {
     const { call, ...config } = definition
@@ -89,8 +89,9 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
             } catch (error) {
                 const failure = api.error ?? safeError(error)
                 const status = api.error?.status
-                // An API error that says nothing ran (execute's setup failures) needs no caution.
-                const nothingRan = /nothing ran \(HTTP 5\d\d\b/.test(api.error?.message ?? '')
+                // An API error that says nothing ran needs no caution: execute's setup failures in agentmail-api's
+                // execute-browser.ts end their message with "so nothing ran", and apiFailure adds " (HTTP 5xx".
+                const nothingRan = /nothing ran\.? \(HTTP 5\d\d\b/.test(api.error?.message ?? '')
                 if (!config.annotations.idempotentHint && !(error instanceof InputError) && !nothingRan && (!status || status === 408 || status >= 500)) {
                     failure.message += ` Do not retry automatically. ${recovery(config.name, result)}`
                 }

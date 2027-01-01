@@ -88,7 +88,8 @@ export function extractImages(value: unknown, images: { data: string; mimeType: 
         const image = readImage(Buffer.from(data.slice(0, 64 * 1024), 'base64')) ?? readImage(Buffer.from(data, 'base64'))
         if (!image) return value
         const { mimeType, width, height } = image
-        if (data.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || !width || !height)
+        if (!width || !height) return value
+        if (data.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE)
             return `[${mimeType} ${width}×${height}, not sent: over ${MAX_IMAGE_SIDE} px a side or 5 MB. Retake it smaller, with clip or a scale.]`
         if (images.length >= MAX_IMAGES) return `[${mimeType} ${width}×${height}, not sent: a reply sends at most ${MAX_IMAGES} images]`
         images.push({ data, mimeType })
@@ -119,8 +120,13 @@ function fit(payload: Record<string, unknown>) {
     if (JSON.stringify(withoutLogs).length <= MAX_TEXT) return { shown: withoutLogs, images }
     const { result: _result, error, ...rest } = shown
     const kept = error as { name: string; message: string; stack?: string } | undefined
-    // A thrown error can itself be past the cap, so its parts are cut to a share of it.
-    const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
+    // A thrown error can itself be past the cap, so its parts are cut to a share of it, counted as JSON escapes them.
+    const cut = (text: string, max: number) => {
+        if (JSON.stringify(text).length <= max) return text
+        let end = Math.min(text.length, max)
+        while (end > 0 && JSON.stringify(text.slice(0, end)).length > max) end = Math.floor(end / 2)
+        return `${text.slice(0, end)}…`
+    }
     return {
         shown: {
             ...rest,

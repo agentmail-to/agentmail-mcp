@@ -215,6 +215,21 @@ test('cuts an error too large to fit the cap', async (t) => {
     assert.match(result.structuredContent.error.stack, /^s+…$/)
 })
 
+test('cuts an error of escaped characters to fit the cap', async (t) => {
+    const { call } = await setup(t, () => reply({ error: { name: 'Error', message: '\u0001'.repeat(60_000), stack: '"'.repeat(20_000) } }))
+    const result = await call({ browserId, code: 'throw big' })
+    assert.ok(result.content[0].text.length <= MAX_TEXT, String(result.content[0].text.length))
+    assert.match(result.structuredContent.error.message, /Result and logs were dropped/)
+})
+
+test('leaves an image with no size as text', async (t) => {
+    const data = png(0, 600)
+    const { call } = await setup(t, () => reply({ result: data }))
+    const result = await call({ browserId, code: 'return x' })
+    assert.equal(result.content.length, 1)
+    assert.equal(result.structuredContent.result, data)
+})
+
 test('returns a data URL image as an image', async (t) => {
     const data = png(800, 600)
     const { call } = await setup(t, () => reply({ result: `data:image/png;base64,${data}` }))
