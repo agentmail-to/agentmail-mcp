@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
-// execute_cdp (agentmail-api plans/specs/browser-execute-cdp.md, "The MCP tool"): the call on each scope, the one
+// execute_browser (agentmail-api plans/specs/browser-execute-cdp.md, "The MCP tool"): the call on each scope, the one
 // retry it makes, the cap on what the model reads, and screenshots as images.
 process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://us.example.test'
 process.env.AGENTMAIL_EU_API_URL = 'https://eu.example.test'
 const { app } = await import('../packages/server/build/index.js')
-const { readImage, BUSY_RETRY_MS, MAX_IMAGES, MAX_TEXT } = await import('../packages/server/build/execute-cdp.js')
+const { readImage, BUSY_RETRY_MS, MAX_IMAGES, MAX_TEXT } = await import('../packages/server/build/execute-browser.js')
 
 const server = app.listen(0, '127.0.0.1')
 await new Promise((resolve) => server.once('listening', resolve))
@@ -36,11 +36,11 @@ async function setup(t, respond, permissions = ['browser_read', 'browser_create'
         requests.push({ url, request, body: await request.clone().json() })
         return respond(url, requests.length)
     })
-    const client = new Client({ name: 'execute-cdp', version: '1' }, { versionNegotiation: { mode: 'legacy' } })
+    const client = new Client({ name: 'execute-browser', version: '1' }, { versionNegotiation: { mode: 'legacy' } })
     t.after(() => client.close())
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-api-key': 'am_eu_test' } } }))
     const { tools } = await client.listTools()
-    return { call: (args) => client.callTool({ name: 'execute_cdp', arguments: args }), tools, requests }
+    return { call: (args) => client.callTool({ name: 'execute_browser', arguments: args }), tools, requests }
 }
 
 // A PNG of the given size: its signature and IHDR, which is all the tool reads, padded past the 1,000-character floor.
@@ -56,7 +56,7 @@ const png = (width, height) => {
 
 test('runs code on each scope, with its options, and returns the reply', async (t) => {
     const { call, tools, requests } = await setup(t, () => reply({ result: { title: 'Example Domain' }, reset: true }))
-    const tool = tools.find((tool) => tool.name === 'execute_cdp')
+    const tool = tools.find((tool) => tool.name === 'execute_browser')
     assert.equal(tool.annotations.readOnlyHint, false)
     assert.equal(tool.annotations.idempotentHint, false)
     assert.ok(tool.description.includes('about:blank#agentmail-controller'))
@@ -75,7 +75,7 @@ test('runs code on each scope, with its options, and returns the reply', async (
 test('is hidden from a key without both browser_read and browser_create', async (t) => {
     for (const permissions of [['browser_read'], ['browser_create']]) {
         const { tools } = await setup(t, () => reply(), permissions)
-        assert.equal(tools.some((tool) => tool.name === 'execute_cdp'), false, permissions.join())
+        assert.equal(tools.some((tool) => tool.name === 'execute_browser'), false, permissions.join())
     }
 })
 

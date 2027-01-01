@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:d9006c6d8253960e1cb943018c38c6f17e83429be34101a4b34a3105f92a4bd9",
+  "digest": "sha256:abe713ba944d6170a9ed284e08436d9e5593b0204309d4727b8c3ec1a6f43bf7",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9790,8 +9790,8 @@
       "apiKeyOnly": false
     },
     {
-      "name": "execute_cdp",
-      "title": "Execute CDP Code",
+      "name": "execute_browser",
+      "title": "Execute Browser",
       "description": "Run JavaScript that drives an active browser over the Chrome DevTools Protocol, for when you cannot reach its cdpUrl. `code` is an async function body with `cdp.send(method, params?, sessionId?)`, `cdp.on`/`cdp.off(method, listener)` (listener gets params, sessionId), `console` (returned in logs) and timers. Return JSON-serializable data. It runs in its own tab at about:blank#agentmail-controller: skip it in Target.getTargets and never navigate it. globalThis persists between calls; reply `reset: true` means it started empty. Keep target ids there, not session ids: attach in each call with Target.attachToTarget({ targetId, flatten: true }). Session settings such as a viewport or Fetch.enable end with the call. Code runs up to timeoutMs (max 10000): split longer work. One call at a time per browser; use Promise.all for several tabs. Dialogs are dismissed (confirm false, prompt null). Timers or alert() left running can hang the controller, and the next call then starts with globalThis empty. requestAnimationFrame may not fire. Returned base64 PNG, JPEG or WebP (Page.captureScreenshot data) comes back as an image: keep it under 2000 px a side. Bring a tab to the front with Target.activateTarget before screencasting it. Replies over 40,000 characters drop logs, then the result, though the code ran: return slices. Stack line numbers are 3 more than in your code. Pass reset: true if the controller itself seems broken. A call the region's limit throttles gets the gateway's 5xx. A failed call may still have run: check the page before repeating clicks or submits.",
       "inputSchema": {
         "type": "object",

@@ -55,7 +55,7 @@ export const toolPermissions = {
     create_browser: 'browser_create',
     update_browser: 'browser_update',
     // Running code needs what reading a browser's URL does: both grants.
-    execute_cdp: ['browser_read', 'browser_create'],
+    execute_browser: ['browser_read', 'browser_create'],
 
     list_apps: 'inbox_read',
     search_apps: 'inbox_read',

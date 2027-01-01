@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { executeCdp } from './execute-cdp.js'
+import { executeBrowser } from './execute-browser.js'
 import { owner, page, pagination, readOnly, scope, scopedTool } from './scoped-tools.js'
 
 const status = z.enum(['starting', 'active', 'stopped', 'expired'])
@@ -95,4 +95,4 @@ const update = scopedTool({
     },
 })
 
-export const browserTools = [list, get, create, update, executeCdp]
+export const browserTools = [list, get, create, update, executeBrowser]
