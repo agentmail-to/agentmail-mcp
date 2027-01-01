@@ -9,6 +9,7 @@ process.env.CLERK_PUBLISHABLE_KEY = `pk_test_${Buffer.from('example.clerk.accoun
 process.env.CLERK_SECRET_KEY = 'sk_test_protocol_eras'
 
 const { app } = await import('../packages/server/build/index.js')
+const { McpServer } = await import('../packages/server/node_modules/@modelcontextprotocol/server/dist/index.mjs')
 
 const server = app.listen(0)
 await new Promise((resolve) => server.once('listening', resolve))
@@ -80,6 +81,26 @@ test('a 2025-era client still negotiates the legacy era and works', async (t) =>
     const { tools } = await client.listTools()
     assert.ok(tools.length > 30)
 })
+
+for (const mode of ['legacy', { pin: '2026-07-28' }]) {
+    test(`tools/call registers only the requested tool and leaves discovery intact (${mode.pin ?? mode})`, async (t) => {
+        const client = await connect(t, mode)
+        const names = async () => (await client.listTools()).tools.map(tool => tool.name)
+        const before = await names()
+        assert.ok(before.includes('get_message') && before.includes('get_agenda'))
+
+        const register = t.mock.method(McpServer.prototype, 'registerTool')
+        for (const name of ['get_message', 'get_agenda']) {
+            register.mock.resetCalls()
+            // Missing required arguments exercise SDK validation without contacting the API.
+            const result = await client.callTool({ name, arguments: {} })
+            assert.equal(result.isError, true)
+            assert.match(result.content[0].text, /Invalid arguments/)
+            assert.deepEqual(register.mock.calls.map(call => call.arguments[0]), [name])
+        }
+        assert.deepEqual(await names(), before)
+    })
+}
 
 test('list_events and get_agenda are both listed and use the same agenda endpoint in both protocol eras', async (t) => {
     const realFetch = globalThis.fetch
