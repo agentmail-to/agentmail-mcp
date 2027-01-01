@@ -8,7 +8,7 @@ process.env.AGENTMAIL_MCP_NO_LISTEN = '1'
 process.env.AGENTMAIL_API_URL = 'https://us.example.test'
 process.env.AGENTMAIL_EU_API_URL = 'https://eu.example.test'
 const { app } = await import('../packages/server/build/index.js')
-const { readImage, BUSY_RETRY_MS, MAX_TEXT } = await import('../packages/server/build/execute-cdp.js')
+const { readImage, BUSY_RETRY_MS, MAX_IMAGES, MAX_TEXT } = await import('../packages/server/build/execute-cdp.js')
 
 const server = app.listen(0, '127.0.0.1')
 await new Promise((resolve) => server.once('listening', resolve))
@@ -162,8 +162,40 @@ test('drops result and logs past 40,000 characters, saying the code ran', async 
     assert.equal(result.structuredContent.result, undefined)
     assert.deepEqual(result.structuredContent.logs, [])
     assert.equal(result.structuredContent.error.name, 'ResultTooLargeError')
-    assert.match(result.structuredContent.error.message, /The code ran to the end and what it did stands/)
+    assert.match(result.structuredContent.error.message, /^Result and logs were dropped.*The code ran to the end and what it did stands/)
     assert.ok(result.content[0].text.length < 1000)
+})
+
+test('drops the logs first when they alone are past the cap, keeping the result', async (t) => {
+    const logs = Array.from({ length: 100 }, () => ({ level: 'log', text: 'l'.repeat(1000) }))
+    const { call } = await setup(t, () => reply({ result: { ok: true }, logs }))
+    const result = await call({ browserId, code: 'return ok' })
+    assert.deepEqual(result.structuredContent.result, { ok: true })
+    assert.equal(result.structuredContent.error, undefined)
+    assert.deepEqual(result.structuredContent.logs, [{ level: 'warn', text: 'Logs were dropped: the reply was over 40,000 characters.' }])
+})
+
+// The code didn't run to the end, so it must never be told it did.
+test('keeps an error the code threw when the reply is past the cap', async (t) => {
+    const logs = Array.from({ length: 100 }, () => ({ level: 'log', text: 'l'.repeat(1000) }))
+    const { call } = await setup(t, () => reply({ error: { name: 'TypeError', message: 'x is undefined', stack: 'at 4' }, logs }))
+    const result = await call({ browserId, code: 'x.y' })
+    assert.deepEqual(result.structuredContent.error, { name: 'TypeError', message: 'x is undefined', stack: 'at 4' })
+    assert.equal(result.structuredContent.logs.length, 1)
+    assert.doesNotMatch(JSON.stringify(result), /ResultTooLargeError|ran to the end/)
+})
+
+// A bare null reads as no result, as the SDK reads an optional field; nulls inside it are the code's data.
+test('keeps the nulls inside what the code returned', async (t) => {
+    const { call } = await setup(t, () => reply({ result: { a: null, b: [1, null], c: { d: null } } }))
+    assert.deepEqual((await call({ browserId, code: 'return x' })).structuredContent.result, { a: null, b: [1, null], c: { d: null } })
+})
+
+test('sends at most 20 images from one reply, and says so for the rest', async (t) => {
+    const { call } = await setup(t, () => reply({ result: Array.from({ length: MAX_IMAGES + 3 }, () => png(10, 10)) }))
+    const result = await call({ browserId, code: 'return frames' })
+    assert.equal(result.content.filter((part) => part.type === 'image').length, MAX_IMAGES)
+    assert.match(result.structuredContent.result.at(-1), /not sent: a reply sends at most 20 images/)
 })
 
 test('refuses bad arguments before calling the API', async (t) => {

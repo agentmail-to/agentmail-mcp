@@ -16,6 +16,9 @@ const REQUEST_TIMEOUT_SECONDS = 22
 // Images Claude takes: at most 2,000 px a side once a request holds more than 20, and 5 MB of base64.
 export const MAX_IMAGE_SIDE = 2_000
 export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024
+// Images sent from one reply. Claude refuses a request with more than 100, and holds one with more than 20 to 2,000 px
+// a side, so a result with many screencast frames sends the first 20 and says so for the rest.
+export const MAX_IMAGES = 20
 const MIN_IMAGE_BASE64 = 1_000
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -84,6 +87,7 @@ export function extractImages(value: unknown, images: { data: string; mimeType: 
         const { mimeType, width, height } = image
         if (value.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || !width || !height)
             return `[${mimeType} ${width}×${height}, not sent: over ${MAX_IMAGE_SIDE} px a side or 5 MB. Retake it smaller, with clip or a scale.]`
+        if (images.length >= MAX_IMAGES) return `[${mimeType} ${width}×${height}, not sent: a reply sends at most ${MAX_IMAGES} images]`
         images.push({ data: value, mimeType })
         return `[image ${images.length}: ${mimeType} ${width}×${height}, sent as an image]`
     }
@@ -93,27 +97,39 @@ export function extractImages(value: unknown, images: { data: string; mimeType: 
     return value
 }
 
+const OVER = `the reply was over ${MAX_TEXT.toLocaleString('en-US')} characters`
 const resultTooLarge = {
     name: 'ResultTooLargeError',
     message:
-        `The reply would be over ${MAX_TEXT.toLocaleString('en-US')} characters, so result and logs were dropped. The code ran to ` +
-        "the end and what it did stands, so don't run it again. To read a large value, keep it on globalThis and return " +
-        'slices of it across calls',
+        `Result and logs were dropped: ${OVER}. The code ran to the end and what it did stands, so don't run it ` +
+        'again. To read a large value, keep it on globalThis and return slices of it across calls',
+}
+
+// Past the cap, the logs go first, then the result. An error the code already had is kept, with a note, since the
+// code didn't run to the end: only a result that was returned is a ResultTooLargeError.
+function fit(payload: Record<string, unknown>) {
+    const images: { data: string; mimeType: string }[] = []
+    const shown = extractImages(payload, images) as Record<string, unknown>
+    if (JSON.stringify(shown).length <= MAX_TEXT) return { shown, images }
+    const withoutLogs = { ...shown, logs: [{ level: 'warn', text: `Logs were dropped: ${OVER}.` }] }
+    if (JSON.stringify(withoutLogs).length <= MAX_TEXT) return { shown: withoutLogs, images }
+    const { result: _result, error, ...rest } = shown
+    const kept = error as { name: string; message: string; stack?: string } | undefined
+    return {
+        shown: {
+            ...rest,
+            logs: [],
+            error: kept ? { ...kept, message: `${kept.message} (Result and logs were dropped: ${OVER}.)` } : resultTooLarge,
+        },
+        images: [],
+    }
 }
 
 export function present(payload: Record<string, unknown>): { content: Content[]; structuredContent: Record<string, unknown> } {
-    const images: { data: string; mimeType: string }[] = []
-    let structuredContent = extractImages(payload, images) as Record<string, unknown>
-    let text = JSON.stringify(structuredContent)
-    if (text.length > MAX_TEXT) {
-        const { result: _result, ...rest } = structuredContent
-        structuredContent = { ...rest, logs: [], error: resultTooLarge }
-        text = JSON.stringify(structuredContent)
-        images.length = 0
-    }
+    const { shown, images } = fit(payload)
     return {
-        content: [{ type: 'text', text }, ...images.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType }))],
-        structuredContent,
+        content: [{ type: 'text', text: JSON.stringify(shown) }, ...images.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType }))],
+        structuredContent: shown,
     }
 }
 
@@ -191,4 +207,6 @@ export const executeCdp = scopedTool({
         }
     },
     present,
+    // The code's own nulls are data: `{ el: null }` says the element wasn't found.
+    keepNulls: true,
 })

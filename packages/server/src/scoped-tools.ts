@@ -68,6 +68,8 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
     annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }
     call: (client: AgentMailClient, args: z.infer<z.ZodObject<T>>, api: ToolResponse) => Promise<unknown>
     // Shapes a tool's result for the model, when it is more than its JSON, such as images.
+    // Keeps null values in the result, for a tool whose result is data the caller chose, not an API record.
+    keepNulls?: boolean
     present?: (payload: Record<string, unknown>) => { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; structuredContent: Record<string, unknown> }
 }) {
     const { call, ...config } = definition
