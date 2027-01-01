@@ -73,10 +73,12 @@ test('each browser permission reveals only its own operations', async t => {
     for (const [permission, expected] of [
         ['browser_read', ['get_browser', 'list_browsers']],
         ['browser_create', ['create_browser']],
+        // execute_cdp needs both, as reading a browser's URL does.
+        ['browser_read,browser_create', ['create_browser', 'execute_cdp', 'get_browser', 'list_browsers']],
         ['browser_update', ['update_browser']],
     ]) {
         await t.test(permission, async t => {
-            const { names } = await setup(t, 'legacy', [permission])
+            const { names } = await setup(t, 'legacy', permission.split(','))
             assert.deepEqual(names, expected)
         })
     }
@@ -114,7 +116,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
 
     test(`browser lifecycle and default connection links on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['browser_read', 'browser_create', 'browser_update'])
-        assert.deepEqual(names, ['create_browser', 'get_browser', 'list_browsers', 'update_browser'])
+        assert.deepEqual(names, ['create_browser', 'execute_cdp', 'get_browser', 'list_browsers', 'update_browser'])
         for (const [scope, prefix] of [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
             const base = prefix + '/browsers'
             const list = await call('list_browsers', { ...scope, status: ['active', 'starting'], pageToken: 'prev' })

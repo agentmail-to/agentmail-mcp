@@ -50,6 +50,8 @@ function recovery(name: string, result: unknown) {
         }
         case 'create_credential':
             return 'The vault may have created the credential. Check list_credentials or ask the user to verify.'
+        case 'execute_cdp':
+            return 'The code may have run. Check the page before running code that clicks, types or submits again.'
         case 'proxy_with_credential':
             return 'The destination may have processed the request. Verify the outcome at the destination.'
         default:
@@ -64,7 +66,11 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
     inputSchema: T
     outputSchema: z.ZodRawShape
     annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }
-    call: (client: AgentMailClient, args: z.infer<z.ZodObject<T>>) => Promise<unknown>
+    call: (client: AgentMailClient, args: z.infer<z.ZodObject<T>>, api: ToolResponse) => Promise<unknown>
+    // Keeps null values in the result, for a tool whose result is data the caller chose, not an API record.
+    keepNulls?: boolean
+    // Shapes a tool's result for the model, when it is more than its JSON, such as images.
+    present?: (payload: Record<string, unknown>) => { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; structuredContent: Record<string, unknown> }
 }) {
     const { call, ...config } = definition
     const input = z.object(config.inputSchema)
@@ -77,13 +83,16 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
             if (!parsed.success) throw new InputError('Check the tool arguments.')
             let result: unknown
             try {
-                result = await call(client, parsed.data)
+                result = await call(client, parsed.data, api)
                 // Allowlist before producing both JSON text and structuredContent.
                 return output.parse(normalize(result))
             } catch (error) {
                 const failure = api.error ?? safeError(error)
                 const status = api.error?.status
-                if (!config.annotations.idempotentHint && !(error instanceof InputError) && (!status || status === 408 || status >= 500)) {
+                // An API error that says nothing ran needs no caution: execute's setup failures in agentmail-api's
+                // execute-browser.ts end their message with "so nothing ran", and apiFailure adds " (HTTP 5xx".
+                const nothingRan = /nothing ran\.? \(HTTP 5\d\d\b/.test(api.error?.message ?? '')
+                if (!config.annotations.idempotentHint && !(error instanceof InputError) && !nothingRan && (!status || status === 408 || status >= 500)) {
                     failure.message += ` Do not retry automatically. ${recovery(config.name, result)}`
                 }
                 throw failure

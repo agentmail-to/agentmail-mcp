@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "server": "to.agentmail/agentmail",
   "endpoint": "https://mcp.agentmail.to/mcp",
-  "digest": "sha256:5ab97813846e96d20210ff0fe5ae0c7b56afccf223a32165c1d85a34e11961a1",
+  "digest": "sha256:d9006c6d8253960e1cb943018c38c6f17e83429be34101a4b34a3105f92a4bd9",
   "tools": [
     {
       "name": "list_inboxes",
@@ -9783,6 +9783,131 @@
           "createdAt",
           "browserId",
           "status"
+        ],
+        "additionalProperties": false
+      },
+      "oauthOnly": false,
+      "apiKeyOnly": false
+    },
+    {
+      "name": "execute_cdp",
+      "title": "Execute CDP Code",
+      "description": "Run JavaScript that drives an active browser over the Chrome DevTools Protocol, for when you cannot reach its cdpUrl. `code` is an async function body with `cdp.send(method, params?, sessionId?)`, `cdp.on`/`cdp.off(method, listener)` (listener gets params, sessionId), `console` (returned in logs) and timers. Return JSON-serializable data. It runs in its own tab at about:blank#agentmail-controller: skip it in Target.getTargets and never navigate it. globalThis persists between calls; reply `reset: true` means it started empty. Keep target ids there, not session ids: attach in each call with Target.attachToTarget({ targetId, flatten: true }). Session settings such as a viewport or Fetch.enable end with the call. Code runs up to timeoutMs (max 10000): split longer work. One call at a time per browser; use Promise.all for several tabs. Dialogs are dismissed (confirm false, prompt null). Timers or alert() left running can hang the controller, and the next call then starts with globalThis empty. requestAnimationFrame may not fire. Returned base64 PNG, JPEG or WebP (Page.captureScreenshot data) comes back as an image: keep it under 2000 px a side. Bring a tab to the front with Target.activateTarget before screencasting it. Replies over 40,000 characters drop logs, then the result, though the code ran: return slices. Stack line numbers are 3 more than in your code. Pass reset: true if the controller itself seems broken. A call the region's limit throttles gets the gateway's 5xx. A failed call may still have run: check the page before repeating clicks or submits.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "podId": {
+            "description": "Restrict the request to this pod. Omit when supplying inboxId.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "inboxId": {
+            "description": "Restrict the request to this inbox address. Omit both selectors for the connection’s full scope.",
+            "type": "string",
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "browserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "An active session from list_browsers or create_browser."
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100000,
+            "description": "The body of an async function, at most 100 KB."
+          },
+          "timeoutMs": {
+            "description": "How long the code may run, 1000 to 10000 ms. Default 10000.",
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 10000
+          },
+          "reset": {
+            "description": "Close the controller first, so the code starts on a new one with globalThis empty.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "browserId",
+          "code"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "result": {
+            "description": "What the code returned, with images replaced by a note. Absent on error."
+          },
+          "error": {
+            "description": "Why the code failed, such as CallTimeoutError or what it threw.",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "CallTimeoutError, ControllerClosedError, ConnectionLostError, ResultTooLargeError, RelayLimitError or the thrown error’s."
+              },
+              "message": {
+                "type": "string",
+                "description": "What went wrong, and for a server error what to do next."
+              },
+              "stack": {
+                "description": "Where the thrown error came from; lines are 3 more than in your code.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "level": {
+                  "type": "string",
+                  "description": "The console method used, such as log or error."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "What was logged, cut at 1,000 characters."
+                }
+              },
+              "required": [
+                "level",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "description": "What the code logged, first 100 entries."
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when globalThis started empty for this call."
+          },
+          "durationMs": {
+            "type": "number",
+            "description": "How long the call took."
+          }
+        },
+        "required": [
+          "logs",
+          "reset",
+          "durationMs"
         ],
         "additionalProperties": false
       },

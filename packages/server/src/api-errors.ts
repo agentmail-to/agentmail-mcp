@@ -44,7 +44,8 @@ function numericHeader(response: Response, name: string) {
 }
 
 export class ToolApiError extends Error {
-    constructor(readonly status: number, message: string) {
+    // apiName: the envelope's error name, such as BrowserBusyError, for a tool that retries only one kind of refusal.
+    constructor(readonly status: number, message: string, readonly apiName?: string) {
         super(message)
     }
 }
@@ -130,7 +131,7 @@ async function apiFailure(response: Response, args: Record<string, unknown>, api
     if (body?.upgrade_url) parts.push(display(body.upgrade_url))
     if (body?.docs) parts.push(display(body.docs))
     const text = parts.join(' ')
-    return new ToolApiError(status, text.length > 2048 ? text.slice(0, 2048) + '…' : text)
+    return new ToolApiError(status, text.length > 2048 ? text.slice(0, 2048) + '…' : text, body?.name)
 }
 
 // One instance per tool invocation. The toolkit catches SDK errors and logs
