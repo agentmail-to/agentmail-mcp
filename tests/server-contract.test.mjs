@@ -57,6 +57,8 @@ const coreTools = [
   'get_browser',
   'create_browser',
   'update_browser',
+  // Runs code on a browser through POST .../browsers/{browser_id}/execute (agentmail-sdk 0.5.73).
+  'execute_cdp',
   'list_apps',
   'get_app',
   'list_accounts',

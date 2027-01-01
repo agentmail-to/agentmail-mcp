@@ -1703,7 +1703,8 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
 
                 if ('execute' in tool) {
                     const payload = await tool.execute(client, args, value => normalizeToolResult(value, true), api)
-                    return { ...structuredToolResult(payload), isError: false }
+                    const shaped = 'present' in tool && tool.present ? tool.present(payload) : structuredToolResult(payload)
+                    return { ...shaped, isError: false }
                 }
 
                 if (tool.name === 'get_thread') {

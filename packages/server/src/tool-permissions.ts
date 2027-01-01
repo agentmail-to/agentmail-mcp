@@ -54,6 +54,8 @@ export const toolPermissions = {
     get_browser: 'browser_read',
     create_browser: 'browser_create',
     update_browser: 'browser_update',
+    // Running code needs what reading a browser's URL does: both grants.
+    execute_cdp: ['browser_read', 'browser_create'],
 
     list_apps: 'inbox_read',
     search_apps: 'inbox_read',
@@ -68,7 +70,8 @@ export function permittedTools(permissions: string[], canSelectOrganization: boo
     const grants = new Set(permissions)
     const names = new Set<string>()
     for (const [name, permission] of Object.entries(toolPermissions)) {
-        if (grants.has(permission)) names.add(name)
+        const needed: readonly string[] = typeof permission === 'string' ? [permission] : permission
+        if (needed.every(grant => grants.has(grant))) names.add(name)
     }
     // An OAuth user may still need to choose an organization before grants can be resolved.
     if (canSelectOrganization) {

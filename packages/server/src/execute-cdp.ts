@@ -1,0 +1,194 @@
+import { z } from 'zod'
+import { scope, scopedTool } from './scoped-tools.js'
+
+// execute_cdp (agentmail-api plans/specs/browser-execute-cdp.md, "The MCP tool"): runs code on a browser through
+// POST .../browsers/{browser_id}/execute, for a model whose own shell can't reach the browser's cdp_url.
+
+// What the model gets back as text, under Claude Code's default limit on MCP output and far under the API's 5.5 MB.
+export const MAX_TEXT = 40_000
+// The lease's 429 is retried until this far into the call, so a call that then runs (up to 18 s) still answers inside
+// the server's 30 s request limit.
+export const BUSY_RETRY_MS = 8_000
+const BUSY_WAIT_MS = 2_000
+// The API's Lambda times out at 20 s.
+const REQUEST_TIMEOUT_SECONDS = 22
+
+// Images Claude takes: at most 2,000 px a side once a request holds more than 20, and 5 MB of base64.
+export const MAX_IMAGE_SIDE = 2_000
+export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024
+const MIN_IMAGE_BASE64 = 1_000
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+type Image = { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; width: number; height: number }
+
+// The format and size from the image's own header, never from what the code says it asked for.
+export function readImage(bytes: Buffer): Image | undefined {
+    if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+        if (bytes.toString('latin1', 12, 16) !== 'IHDR') return undefined
+        return { mimeType: 'image/png', width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+    }
+    if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        let offset = 2
+        while (offset + 4 <= bytes.length) {
+            if (bytes[offset] !== 0xff) return undefined
+            const marker = bytes[offset + 1]
+            if (marker === 0xff) {
+                offset++
+                continue
+            }
+            // Markers with no length: the start of image, restarts, and a stray temporary one.
+            if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+                offset += 2
+                continue
+            }
+            const length = bytes.readUInt16BE(offset + 2)
+            if (length < 2) return undefined
+            // Start of frame: every SOFn but the Huffman table, JPEG extensions and arithmetic coding markers.
+            if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+                if (offset + 9 > bytes.length) return undefined
+                return { mimeType: 'image/jpeg', height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) }
+            }
+            offset += 2 + length
+        }
+        return undefined
+    }
+    if (bytes.length >= 30 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') {
+        const chunk = bytes.toString('latin1', 12, 16)
+        if (chunk === 'VP8 ') {
+            return { mimeType: 'image/webp', width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff }
+        }
+        if (chunk === 'VP8L') {
+            const bits = bytes.readUInt32LE(21)
+            return { mimeType: 'image/webp', width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
+        }
+        if (chunk === 'VP8X') {
+            return { mimeType: 'image/webp', width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 }
+        }
+    }
+    return undefined
+}
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+// Every string in the result that is base64 of a PNG, JPEG or WebP image goes to the model as an image, and its place
+// in the JSON says so. One Claude would refuse fails the request it is in and every later one, since it stays in the
+// conversation, so one too large is sent as no image, and its place says to retake it smaller.
+export function extractImages(value: unknown, images: { data: string; mimeType: string }[]): unknown {
+    if (typeof value === 'string') {
+        if (value.length < MIN_IMAGE_BASE64 || value.length % 4 !== 0 || !BASE64.test(value)) return value
+        const image = readImage(Buffer.from(value.slice(0, 64 * 1024), 'base64')) ?? readImage(Buffer.from(value, 'base64'))
+        if (!image) return value
+        const { mimeType, width, height } = image
+        if (value.length > MAX_IMAGE_BASE64 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || !width || !height)
+            return `[${mimeType} ${width}×${height}, not sent: over ${MAX_IMAGE_SIDE} px a side or 5 MB. Retake it smaller, with clip or a scale.]`
+        images.push({ data: value, mimeType })
+        return `[image ${images.length}: ${mimeType} ${width}×${height}, sent as an image]`
+    }
+    if (Array.isArray(value)) return value.map(entry => extractImages(entry, images))
+    if (value && typeof value === 'object')
+        return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, extractImages(entry, images)]))
+    return value
+}
+
+const resultTooLarge = {
+    name: 'ResultTooLargeError',
+    message:
+        `The reply would be over ${MAX_TEXT.toLocaleString('en-US')} characters, so result and logs were dropped. The code ran to ` +
+        "the end and what it did stands, so don't run it again. To read a large value, keep it on globalThis and return " +
+        'slices of it across calls',
+}
+
+export function present(payload: Record<string, unknown>): { content: Content[]; structuredContent: Record<string, unknown> } {
+    const images: { data: string; mimeType: string }[] = []
+    let structuredContent = extractImages(payload, images) as Record<string, unknown>
+    let text = JSON.stringify(structuredContent)
+    if (text.length > MAX_TEXT) {
+        const { result: _result, ...rest } = structuredContent
+        structuredContent = { ...rest, logs: [], error: resultTooLarge }
+        text = JSON.stringify(structuredContent)
+        images.length = 0
+    }
+    return {
+        content: [{ type: 'text', text }, ...images.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType }))],
+        structuredContent,
+    }
+}
+
+const DESCRIPTION = [
+    'Run JavaScript that drives an active browser over the Chrome DevTools Protocol, for when you cannot reach its cdpUrl.',
+    '`code` is an async function body with `cdp.send(method, params?, sessionId?)`, `cdp.on`/`cdp.off(method, listener)`',
+    '(listener gets params, sessionId), `console` (returned in logs) and timers. Return JSON-serializable data.',
+    'It runs in its own tab at about:blank#agentmail-controller: skip it in Target.getTargets and never navigate it.',
+    'globalThis persists between calls; reply `reset: true` means it started empty. Keep target ids there, not session',
+    'ids: attach in each call with Target.attachToTarget({ targetId, flatten: true }). Session settings such as a',
+    'viewport or Fetch.enable end with the call.',
+    'Code runs up to timeoutMs (max 10000): split longer work. One call at a time per browser; use Promise.all for',
+    'several tabs.',
+    'Dialogs are dismissed (confirm false, prompt null). Timers or alert() left running can hang the controller, and the',
+    'next call then starts with globalThis empty. requestAnimationFrame may not fire.',
+    'Returned base64 PNG, JPEG or WebP (Page.captureScreenshot data) comes back as an image: keep it under 2000 px a side.',
+    'Bring a tab to the front with Target.activateTarget before screencasting it.',
+    'Replies over 40,000 characters drop result and logs though the code ran: return slices. Stack line numbers are 3',
+    'more than in your code. Pass reset: true if the controller itself seems broken.',
+    'A failed call may still have run: check the page before repeating clicks or submits.',
+].join(' ')
+
+export const executeCdp = scopedTool({
+    name: 'execute_cdp',
+    title: 'Execute CDP Code',
+    description: DESCRIPTION,
+    // The code can click, type and submit in a signed-in session.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+        ...scope,
+        browserId: z.uuid().describe('An active session from list_browsers or create_browser.'),
+        code: z.string().min(1).max(100_000).describe('The body of an async function, at most 100 KB.'),
+        timeoutMs: z.int().min(1000).max(10_000).optional().describe('How long the code may run, 1000 to 10000 ms. Default 10000.'),
+        reset: z.boolean().optional().describe('Close the controller first, so the code starts on a new one with globalThis empty.'),
+    },
+    outputSchema: {
+        result: z.unknown().optional().describe('What the code returned, with images replaced by a note. Absent on error.'),
+        error: z
+            .object({
+                name: z.string().describe('CallTimeoutError, ControllerClosedError, ConnectionLostError, ResultTooLargeError, RelayLimitError or the thrown error’s.'),
+                message: z.string().describe('What went wrong, and for a server error what to do next.'),
+                stack: z.string().optional().describe('Where the thrown error came from; lines are 3 more than in your code.'),
+            })
+            .optional()
+            .describe('Why the code failed, such as CallTimeoutError or what it threw.'),
+        logs: z
+            .array(
+                z.object({
+                    level: z.string().describe('The console method used, such as log or error.'),
+                    text: z.string().describe('What was logged, cut at 1,000 characters.'),
+                })
+            )
+            .describe('What the code logged, first 100 entries.'),
+        reset: z.boolean().describe('True when globalThis started empty for this call.'),
+        durationMs: z.number().describe('How long the call took.'),
+    },
+    async call(client, { inboxId, podId, browserId, code, timeoutMs, reset }, api) {
+        const request = { code, timeoutMs, reset }
+        const options = { timeoutInSeconds: REQUEST_TIMEOUT_SECONDS, maxRetries: 0 }
+        const send = () => {
+            if (inboxId) return client.inboxes.browsers.execute(inboxId, browserId, request, options)
+            if (podId) return client.pods.browsers.execute(podId, browserId, request, options)
+            return client.browsers.execute(browserId, request, options)
+        }
+        const start = Date.now()
+        for (;;) {
+            try {
+                return await send()
+            } catch (error) {
+                // Only the lease's 429 ran nothing. Every other failure may follow a run, so it is never retried.
+                if (api.error?.status !== 429 || api.error.apiName !== 'BrowserBusyError') throw error
+                if (Date.now() - start + BUSY_WAIT_MS > BUSY_RETRY_MS) throw error
+                await sleep(BUSY_WAIT_MS)
+            }
+        }
+    },
+    present,
+})
