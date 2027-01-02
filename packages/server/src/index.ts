@@ -1705,7 +1705,7 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
                     const omitNulls = !('keepNulls' in tool && tool.keepNulls)
                     const payload = await tool.execute(client, args, value => normalizeToolResult(value, omitNulls), api)
                     const shaped = 'present' in tool && tool.present ? tool.present(payload) : structuredToolResult(payload)
-                    return { ...shaped, isError: false }
+                    return { ...shaped, isError: tool.name === 'call_mcp_tool' && payload.isError === true }
                 }
 
                 if (tool.name === 'get_thread') {

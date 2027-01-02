@@ -50,6 +50,8 @@ export const toolPermissions = {
     get_credential: 'credential_read',
     create_credential: 'credential_create',
     proxy_with_credential: 'credential_use',
+    list_mcp_tools: 'credential_use',
+    call_mcp_tool: 'credential_use',
     list_browsers: 'browser_read',
     get_browser: 'browser_read',
     create_browser: 'browser_create',
