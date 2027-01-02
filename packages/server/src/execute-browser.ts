@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { scope, scopedTool } from './scoped-tools.js'
 
-// execute_cdp (agentmail-api plans/specs/browser-execute-cdp.md, "The MCP tool"): runs code on a browser through
+// execute_browser (agentmail-api plans/specs/browser-execute-cdp.md, "The MCP tool"): runs code on a browser through
 // POST .../browsers/{browser_id}/execute, for a model whose own shell can't reach the browser's cdp_url.
 
 // What the model gets back as text, under Claude Code's default limit on MCP output and far under the API's 5.5 MB.
@@ -172,9 +172,9 @@ const DESCRIPTION = [
     'repeating clicks or submits.',
 ].join(' ')
 
-export const executeCdp = scopedTool({
-    name: 'execute_cdp',
-    title: 'Execute CDP Code',
+export const executeBrowser = scopedTool({
+    name: 'execute_browser',
+    title: 'Execute Browser',
     description: DESCRIPTION,
     // The code can click, type and submit in a signed-in session.
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
