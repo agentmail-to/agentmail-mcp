@@ -138,14 +138,14 @@ const listMcpTools = scopedTool({
     },
     outputSchema: {
         tools: z.array(z.object({
-            name: toolName,
-            title: z.string().optional(),
-            description: z.string().optional(),
-            inputSchema: jsonObject,
-            outputSchema: jsonObject.optional(),
-            annotations: jsonObject.optional(),
-        })),
-        nextCursor: cursor.optional(),
+            name: toolName.describe('Exact identifier to pass to call_mcp_tool.'),
+            title: z.string().optional().describe('Display label supplied by the remote server.'),
+            description: z.string().optional().describe('Remote guidance about what the tool does and when to use it.'),
+            inputSchema: jsonObject.describe('JSON Schema for the arguments accepted by the remote tool.'),
+            outputSchema: jsonObject.optional().describe('JSON Schema for the structured result, when provided.'),
+            annotations: jsonObject.optional().describe('Unverified hints about remote tool behavior and side effects.'),
+        })).describe('Remote tools available on this page.'),
+        nextCursor: cursor.optional().describe('Pass as cursor to fetch the next page with the same credential and scope.'),
     },
     async call(client, { inboxId, podId, credentialId, ...query }) {
         if (inboxId) return client.inboxes.credentials.mcp.listTools(inboxId, credentialId, query)
@@ -167,16 +167,16 @@ const callMcpTool = scopedTool({
     },
     outputSchema: {
         content: z.array(z.object({
-            type: z.string().min(1),
-            text: z.string().optional(),
-            data: z.string().optional(),
-            mimeType: z.string().optional(),
-            uri: z.string().optional(),
-            name: z.string().optional(),
-            resource: jsonObject.optional(),
-        })),
-        structuredContent: jsonObject.optional(),
-        isError: z.boolean().optional(),
+            type: z.string().min(1).describe('Kind of result block, such as text, image or audio.'),
+            text: z.string().optional().describe('Plain text returned in a text block.'),
+            data: z.string().optional().describe('Base64-encoded bytes of an image or audio block.'),
+            mimeType: z.string().optional().describe('Media format of the returned data or linked resource.'),
+            uri: z.string().optional().describe('Address of a resource linked by the remote tool.'),
+            name: z.string().optional().describe('Display label for a linked resource.'),
+            resource: jsonObject.optional().describe('Embedded resource returned by the remote tool.'),
+        })).describe('Ordered result blocks returned by the remote tool.'),
+        structuredContent: jsonObject.optional().describe('Machine-readable result from the remote tool.'),
+        isError: z.boolean().optional().describe('True when the remote tool reported a failure. Inspect content for details.'),
     },
     async call(client, { inboxId, podId, credentialId, ...request }) {
         if (inboxId) return client.inboxes.credentials.mcp.callTool(inboxId, credentialId, request)
