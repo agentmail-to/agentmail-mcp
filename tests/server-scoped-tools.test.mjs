@@ -14,10 +14,11 @@ test.after(() => server.close())
 
 const inboxId = 'team@example.com'
 const podId = 'ba050688-29aa-4e8d-93f0-11d443970797'
+const scopes = [[{}, '/v0'], [{ inboxId }, '/v0/inboxes/team%40example.com']]
 const browserId = 'e18efcb6-70f5-41c1-870d-a18a50050f13'
 const created = '2026-12-19T15:00:00.000Z'
 const credential = {
-    credential_id: 'id1', type: 'password', name: 'Portal', key: 'portal',
+    credential_id: 'id1', pod_id: podId, type: 'password', name: 'Portal', key: 'portal',
     origins: ['https://example.com'], version: 2, created_at: created, updated_at: created,
     password: 'private-value', user: { name: 'private-user' }, value: 'private-value',
 }
@@ -60,6 +61,7 @@ async function setup(t, mode, permissions, respond) {
     t.after(() => client.close())
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-api-key': 'am_eu_test' } } }))
     const { tools } = await client.listTools()
+    for (const tool of tools) assert.equal('podId' in tool.inputSchema.properties, false, tool.name)
     const call = (name, args) => client.callTool({ name, arguments: args })
     const get = tools.find(tool => tool.name === 'get_browser')
     if (get) assert.equal(get.annotations.readOnlyHint, false)
@@ -88,7 +90,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
     test(`credential metadata, ranked search and no secret output on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['credential_read'])
         assert.deepEqual(names, ['get_credential', 'list_credentials'])
-        for (const [scope, prefix] of [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
+        for (const [scope, prefix] of scopes) {
             for (const query of [{ q: '  portal ' }, { origin: 'https://example.com' }]) {
                 const result = await call('list_credentials', { ...scope, ...query, limit: 5, pageToken: 'prev' })
                 assert.equal(result.isError, false, JSON.stringify(result))
@@ -100,11 +102,12 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
                 assert.deepEqual(Object.fromEntries(url.searchParams), { limit: '5', page_token: 'prev', ...(query.q ? { q: 'portal' } : query) })
             }
             const detail = await call('get_credential', { ...scope, credentialId: 'portal' })
+            assert.equal(detail.structuredContent?.podId, podId)
             assert.equal(detail.structuredContent?.version, 2, JSON.stringify(detail))
             assert.doesNotMatch(JSON.stringify(detail), /private-/)
             assert.equal(requests.shift().url.pathname, prefix + '/credentials/portal')
         }
-        for (const args of [{ podId, inboxId }, { q: 'ab', limit: 101 }, { q: 'ab', ascending: false }, { q: 'ab', name: 'x' }, { origin: 'https://example.com', site: 'example.com' }, { q: ' ' }]) {
+        for (const args of [{ podId }, { podId, inboxId }, { q: 'ab', limit: 101 }, { q: 'ab', ascending: false }, { q: 'ab', name: 'x' }, { origin: 'https://example.com', site: 'example.com' }, { q: ' ' }]) {
             assert.equal((await call('list_credentials', args)).isError, true)
         }
         assert.equal(requests.length, 0)
@@ -117,7 +120,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
     test(`browser lifecycle and default connection links on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['browser_read', 'browser_create', 'browser_update'])
         assert.deepEqual(names, ['create_browser', 'execute_browser', 'get_browser', 'list_browsers', 'update_browser'])
-        for (const [scope, prefix] of [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
+        for (const [scope, prefix] of scopes) {
             const base = prefix + '/browsers'
             const list = await call('list_browsers', { ...scope, status: ['active', 'starting'], pageToken: 'prev' })
             assert.equal(list.structuredContent?.browsers[0].browserId, browserId, JSON.stringify(list))
@@ -170,6 +173,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
         assert.ok(logs.some(([, detail]) => detail?.type && detail.frames?.length))
         assert.doesNotMatch(JSON.stringify(logs), /private-/)
+        assert.equal((await call('create_browser', { podId })).isError, true)
         assert.equal((await call('create_browser', { inboxId, podId })).isError, true)
         assert.equal((await call('create_browser', { durationMinutes: 61 })).isError, true)
         assert.equal(requests.length, 0)
@@ -185,7 +189,6 @@ test('a browser without connection URLs returns metadata without invented links'
 })
 
 const origin = 'https://example.com'
-const scopes = [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]
 
 async function vaultResponse(url, request) {
     assert.equal(request.method, 'POST')
@@ -328,7 +331,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
 
     test(`remote MCP discovery and calls preserve scoped JSON on ${mode.pin ?? mode}`, async t => {
         const tool = { name: 'lookup', description: 'Find an item', inputSchema: { type: 'object', properties: { id: { default: null } } } }
-        const payload = { name: tool.name, arguments: { id: null, options: { snake_case: [1, true] } } }
+        const payload = { name: tool.name, arguments: { id: null, podId, options: { snake_case: [1, true] } } }
         const output = { content: [{ type: 'text', text: 'Found' }], structuredContent: { snake_case: { value: null } }, isError: false }
         const { call, requests } = await setup(t, mode, ['credential_use'], url => Response.json(
             url.pathname.endsWith('/list')
@@ -355,7 +358,7 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal(invoke.url.pathname, path + 'call')
             assert.deepEqual(await invoke.request.json(), payload)
         }
-        for (const args of [{ podId, inboxId }, { name: '' }, { arguments: [] }, { credentialId: '..' }]) {
+        for (const args of [{ podId }, { podId, inboxId }, { name: '' }, { arguments: [] }, { credentialId: '..' }]) {
             assert.equal((await call('call_mcp_tool', { credentialId: 'connected', name: 'lookup', ...args })).isError, true)
         }
         assert.equal(requests.length, 0)

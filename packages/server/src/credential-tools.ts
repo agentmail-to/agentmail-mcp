@@ -29,7 +29,7 @@ const list = scopedTool({
         ...page,
         credentials: z.array(z.object(credential)).describe('Metadata for visible vault entries on this page.'),
     },
-    async call(client, { inboxId, podId, q, ...query }) {
+    async call(client, { inboxId, q, ...query }) {
         if ([q, query.origin, query.site, query.rpId, query.name].filter(value => value !== undefined).length > 1) {
             throw new InputError('Use only one of q, origin, site, rpId or name.')
         }
@@ -39,11 +39,9 @@ const list = scopedTool({
             }
             const search = { q, limit: query.limit, pageToken: query.pageToken }
             if (inboxId) return client.inboxes.credentials.search(inboxId, search)
-            if (podId) return client.pods.credentials.search(podId, search)
             return client.credentials.search(search)
         }
         if (inboxId) return client.inboxes.credentials.list(inboxId, query)
-        if (podId) return client.pods.credentials.list(podId, query)
         return client.credentials.list(query)
     },
 })
@@ -71,9 +69,8 @@ const get = scopedTool({
     annotations: readOnly,
     inputSchema: { ...scope, credentialId },
     outputSchema: credentialDetail,
-    async call(client, { inboxId, podId, credentialId }) {
+    async call(client, { inboxId, credentialId }) {
         if (inboxId) return client.inboxes.credentials.get(inboxId, credentialId)
-        if (podId) return client.pods.credentials.get(podId, credentialId)
         return client.credentials.get(credentialId)
     },
 })

@@ -61,7 +61,7 @@ test('runs code on each scope, with its options, and returns the reply', async (
     assert.equal(tool.annotations.idempotentHint, false)
     assert.ok(tool.description.includes('about:blank#agentmail-controller'))
     assert.ok(tool.description.includes('Target.activateTarget'))
-    for (const [scope, prefix] of [[{}, '/v0'], [{ podId }, '/v0/pods/' + podId], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
+    for (const [scope, prefix] of [[{}, '/v0'], [{ inboxId }, '/v0/inboxes/team%40example.com']]) {
         const result = await call({ ...scope, browserId, code: 'return document.title', timeoutMs: 2500, reset: true })
         assert.equal(result.isError, false, JSON.stringify(result))
         assert.deepEqual(result.structuredContent, { result: { title: 'Example Domain' }, logs: [], reset: true, durationMs: 310 })
@@ -252,7 +252,7 @@ test('sends at most 20 images from one reply, and says so for the rest', async (
 
 test('refuses bad arguments before calling the API', async (t) => {
     const { call, requests } = await setup(t, () => reply())
-    for (const args of [{ browserId }, { browserId, code: '' }, { browserId, code: 'x', timeoutMs: 999 }, { browserId, code: 'x', timeoutMs: 10_001 }, { browserId, code: 'x', podId, inboxId }]) {
+    for (const args of [{ browserId }, { browserId, code: '' }, { browserId, code: 'x', timeoutMs: 999 }, { browserId, code: 'x', timeoutMs: 10_001 }, { browserId, code: 'x', podId }, { browserId, code: 'x', podId, inboxId }]) {
         assert.equal((await call(args)).isError, true, JSON.stringify(args))
     }
     assert.equal(requests.length, 0)

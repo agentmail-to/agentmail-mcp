@@ -206,12 +206,11 @@ export const executeBrowser = scopedTool({
         reset: z.boolean().describe('True when globalThis started empty for this call.'),
         durationMs: z.number().describe('How long the call took.'),
     },
-    async call(client, { inboxId, podId, browserId, code, timeoutMs, reset }, api) {
+    async call(client, { inboxId, browserId, code, timeoutMs, reset }, api) {
         const request = { code, timeoutMs, reset }
         const options = { timeoutInSeconds: REQUEST_TIMEOUT_SECONDS, maxRetries: 0 }
         const send = () => {
             if (inboxId) return client.inboxes.browsers.execute(inboxId, browserId, request, options)
-            if (podId) return client.pods.browsers.execute(podId, browserId, request, options)
             return client.browsers.execute(browserId, request, options)
         }
         const start = Date.now()
