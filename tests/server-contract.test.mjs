@@ -53,6 +53,8 @@ const coreTools = [
   'get_credential',
   'create_credential',
   'proxy_with_credential',
+  'list_mcp_tools',
+  'call_mcp_tool',
   'list_browsers',
   'get_browser',
   'create_browser',

@@ -52,6 +52,7 @@ function recovery(name: string, result: unknown) {
             return 'The vault may have created the credential. Check list_credentials or ask the user to verify.'
         case 'execute_browser':
             return 'The code may have run. Check the page before running code that clicks, types or submits again.'
+        case 'call_mcp_tool':
         case 'proxy_with_credential':
             return 'The destination may have processed the request. Verify the outcome at the destination.'
         default:
@@ -92,7 +93,9 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
                 // An API error that says nothing ran needs no caution: execute's setup failures in agentmail-api's
                 // execute-browser.ts end their message with "so nothing ran", and apiFailure adds " (HTTP 5xx".
                 const nothingRan = /nothing ran\.? \(HTTP 5\d\d\b/.test(api.error?.message ?? '')
-                if (!config.annotations.idempotentHint && !(error instanceof InputError) && !nothingRan && (!status || status === 408 || status >= 500)) {
+                // Vault can return 422 after the remote MCP server has executed the tool.
+                const uncertain = !status || status === 408 || status >= 500 || (config.name === 'call_mcp_tool' && status === 422)
+                if (uncertain && !config.annotations.idempotentHint && !(error instanceof InputError) && !nothingRan) {
                     failure.message += ` Do not retry automatically. ${recovery(config.name, result)}`
                 }
                 throw failure

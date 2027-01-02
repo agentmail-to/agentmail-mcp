@@ -307,9 +307,9 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
         }
     })
 
-    test(`credential_use allows only proxy_with_credential on ${mode.pin ?? mode}`, async t => {
+    test(`credential_use exposes the proxy and remote MCP tools on ${mode.pin ?? mode}`, async t => {
         const { call, names, requests } = await setup(t, mode, ['credential_use'], vaultResponse)
-        assert.deepEqual(names, ['proxy_with_credential'])
+        assert.deepEqual(names, ['call_mcp_tool', 'list_mcp_tools', 'proxy_with_credential'])
         for (const [scope, prefix] of scopes) {
             const args = { ...scope, credentialId: 'portal' }
             const payload = { url: origin + '/items', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
@@ -324,5 +324,62 @@ for (const mode of ['legacy', { pin: '2026-07-28' }]) {
             assert.equal((await call('proxy_with_credential', { credentialId: 'portal', ...args })).isError, true)
         }
         assert.equal(requests.length, 0)
+    })
+
+    test(`remote MCP discovery and calls preserve scoped JSON on ${mode.pin ?? mode}`, async t => {
+        const tool = { name: 'lookup', description: 'Find an item', inputSchema: { type: 'object', properties: { id: { default: null } } } }
+        const payload = { name: tool.name, arguments: { id: null, options: { snake_case: [1, true] } } }
+        const output = { content: [{ type: 'text', text: 'Found' }], structuredContent: { snake_case: { value: null } }, isError: false }
+        const { call, requests } = await setup(t, mode, ['credential_use'], url => Response.json(
+            url.pathname.endsWith('/list')
+                ? { tools: [{ ...tool, extra: 'private-definition' }], nextCursor: 'more', extra: 'private-list' }
+                : { ...output, extra: 'private-result' }
+        ))
+        for (const [scope, prefix] of scopes) {
+            const args = { ...scope, credentialId: 'connected' }
+            const path = prefix + '/credentials/connected/mcp/tools/'
+            const listed = await call('list_mcp_tools', { ...args, cursor: 'prev+/=' })
+            assert.deepEqual(listed.structuredContent, { tools: [tool], nextCursor: 'more' })
+            assert.doesNotMatch(JSON.stringify(listed), /private-/)
+            const list = requests.shift()
+            assert.equal(list.request.method, 'GET')
+            assert.equal(list.url.pathname, path + 'list')
+            assert.deepEqual(Object.fromEntries(list.url.searchParams), { cursor: 'prev+/=' })
+
+            const result = await call('call_mcp_tool', { ...args, ...payload })
+            assert.deepEqual(result.structuredContent, output)
+            assert.equal(result.isError, false)
+            assert.doesNotMatch(JSON.stringify(result), /private-/)
+            const invoke = requests.shift()
+            assert.equal(invoke.request.method, 'POST')
+            assert.equal(invoke.url.pathname, path + 'call')
+            assert.deepEqual(await invoke.request.json(), payload)
+        }
+        for (const args of [{ podId, inboxId }, { name: '' }, { arguments: [] }, { credentialId: '..' }]) {
+            assert.equal((await call('call_mcp_tool', { credentialId: 'connected', name: 'lookup', ...args })).isError, true)
+        }
+        assert.equal(requests.length, 0)
+    })
+
+    test(`remote MCP failures never report success or repeat a call on ${mode.pin ?? mode}`, async t => {
+        const replies = [
+            () => Response.json({ content: [{ type: 'text', text: 'Rejected' }], isError: true }),
+            () => Response.json({ message: 'private-upstream' }, { status: 422 }),
+            () => { throw new Error('private-network') },
+        ]
+        const { call, requests } = await setup(t, mode, ['credential_use'], () => replies.shift()())
+        const invoke = () => call('call_mcp_tool', { credentialId: 'connected', name: 'send' })
+        const rejected = await invoke()
+        assert.equal(rejected.isError, true)
+        assert.match(rejected.content[0].text, /Rejected/)
+        assert.deepEqual(await requests.shift().request.json(), { name: 'send' })
+        for (let i = 0; i < 2; i++) {
+            const failed = await invoke()
+            assert.equal(failed.isError, true)
+            assert.match(failed.content[0].text, /Do not retry automatically/)
+            assert.doesNotMatch(JSON.stringify(failed), /private-/)
+            assert.equal(requests.length, 1)
+            requests.shift()
+        }
     })
 }
