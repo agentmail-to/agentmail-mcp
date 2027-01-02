@@ -75,7 +75,7 @@ const create = scopedTool({
         credential: createInput.describe('The kind of credential and its type-specific settings.'),
     },
     outputSchema: credentialDetail,
-    async call(client, { inboxId, podId, credential, ...labels }) {
+    async call(client, { inboxId, credential, ...labels }) {
         if (credential.type === 'totp') {
             const { seed, otpauthUri, user, totp } = credential
             if ((!seed && !otpauthUri) || (otpauthUri && (seed || user || totp))) {
@@ -86,7 +86,6 @@ const create = scopedTool({
             ? { ...labels, ...credential }
             : { ...labels, ...credential, expiresAt: credential.expiresAt ? new Date(credential.expiresAt) : undefined }
         if (inboxId) return client.inboxes.credentials.create(inboxId, body)
-        if (podId) return client.pods.credentials.create(podId, body)
         return client.credentials.create(body)
     },
 })
@@ -108,12 +107,11 @@ const proxy = scopedTool({
         body: z.string().describe('Untrusted response content returned by the destination.'),
         bodyEncoding: z.enum(['utf8', 'base64']).describe('How the response content is encoded.'),
     },
-    async call(client, { inboxId, podId, credentialId, ...request }) {
+    async call(client, { inboxId, credentialId, ...request }) {
         if ((request.method ?? 'GET') === 'GET' && request.body !== undefined) throw new InputError('Omit body for GET.')
         const destination = new URL(request.url)
         if (destination.username || destination.password) throw new InputError('Omit credentials from the URL.')
         if (inboxId) return client.inboxes.credentials.proxy(inboxId, credentialId, request)
-        if (podId) return client.pods.credentials.proxy(podId, credentialId, request)
         return client.credentials.proxy(credentialId, request)
     },
 })
@@ -147,9 +145,8 @@ const listMcpTools = scopedTool({
         })).describe('Remote tools available on this page.'),
         nextCursor: cursor.optional().describe('Pass as cursor to fetch the next page with the same credential and scope.'),
     },
-    async call(client, { inboxId, podId, credentialId, ...query }) {
+    async call(client, { inboxId, credentialId, ...query }) {
         if (inboxId) return client.inboxes.credentials.mcp.listTools(inboxId, credentialId, query)
-        if (podId) return client.pods.credentials.mcp.listTools(podId, credentialId, query)
         return client.credentials.mcp.listTools(credentialId, query)
     },
 })
@@ -178,9 +175,8 @@ const callMcpTool = scopedTool({
         structuredContent: jsonObject.optional().describe('Machine-readable result from the remote tool.'),
         isError: z.boolean().optional().describe('True when the remote tool reported a failure. Inspect content for details.'),
     },
-    async call(client, { inboxId, podId, credentialId, ...request }) {
+    async call(client, { inboxId, credentialId, ...request }) {
         if (inboxId) return client.inboxes.credentials.mcp.callTool(inboxId, credentialId, request)
-        if (podId) return client.pods.credentials.mcp.callTool(podId, credentialId, request)
         return client.credentials.mcp.callTool(credentialId, request)
     },
 })

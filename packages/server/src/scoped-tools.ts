@@ -5,8 +5,7 @@ import { z } from 'zod'
 // These operations are in the SDK but not yet in agentmail-toolkit. Reuse the
 // server's per-call client for regional routing, authorization and cancellation.
 export const scope = {
-    podId: z.uuid().optional().describe('Restrict the request to this pod. Omit when supplying inboxId.'),
-    inboxId: z.email().optional().describe('Restrict the request to this inbox address. Omit both selectors for the connection’s full scope.'),
+    inboxId: z.email().optional().describe('Restrict the request to this inbox address. Omit to use the connection’s scope.'),
 }
 
 export const pagination = {
@@ -74,12 +73,13 @@ export function scopedTool<T extends z.ZodRawShape>(definition: {
     present?: (payload: Record<string, unknown>) => { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; structuredContent: Record<string, unknown> }
 }) {
     const { call, ...config } = definition
-    const input = z.object(config.inputSchema)
+    // Reject stale selectors before the SDK can strip them and use a broader scope.
+    const input = z.strictObject(config.inputSchema)
     const output = z.object(config.outputSchema)
     return {
         ...config,
+        inputSchema: input,
         async execute(client: AgentMailClient, args: Record<string, unknown>, normalize: (value: unknown) => unknown, api: ToolResponse) {
-            if (args.podId !== undefined && args.inboxId !== undefined) throw new InputError('Choose either podId or inboxId.')
             const parsed = input.safeParse(args)
             if (!parsed.success) throw new InputError('Check the tool arguments.')
             let result: unknown

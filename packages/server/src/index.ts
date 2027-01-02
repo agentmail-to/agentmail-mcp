@@ -41,6 +41,7 @@ import {
     SUPPORTED_PROTOCOL_VERSIONS,
     type AuthInfo,
     type Implementation,
+    type ServerContext,
 } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { SignJWT } from 'jose'
@@ -1642,10 +1643,12 @@ export function createMcpServer(auth: AuthSource, options: { events?: boolean } 
         // types; at runtime they are the same zod v4 objects v2 converts.
         const config = {
             ...registered,
-            inputSchema: registered.inputSchema as unknown as Record<string, z.ZodType>,
-            outputSchema: registered.outputSchema as unknown as Record<string, z.ZodType>,
+            inputSchema: 'execute' in registered
+                ? registered.inputSchema
+                : z.object(registered.inputSchema as unknown as Record<string, z.ZodType>),
+            outputSchema: z.object(registered.outputSchema as unknown as Record<string, z.ZodType>),
         }
-        server.registerTool(name, config, async (args: Record<string, unknown>, ctx) => {
+        server.registerTool(name, config, async (args: Record<string, unknown>, ctx: ServerContext) => {
             const tool = search && args.q !== undefined ? search : registered
             if (tool === search) {
                 const error = searchArgumentError(search, args)

@@ -35,9 +35,8 @@ const list = scopedTool({
         ...page,
         browsers: z.array(z.object(browser)).describe('Session metadata on this page.'),
     },
-    async call(client, { inboxId, podId, ...query }) {
+    async call(client, { inboxId, ...query }) {
         if (inboxId) return client.inboxes.browsers.list(inboxId, query)
-        if (podId) return client.pods.browsers.list(podId, query)
         return client.browsers.list(query)
     },
 })
@@ -50,9 +49,8 @@ const get = scopedTool({
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: { ...scope, browserId },
     outputSchema: detail,
-    async call(client, { inboxId, podId, browserId }) {
+    async call(client, { inboxId, browserId }) {
         if (inboxId) return client.inboxes.browsers.get(inboxId, browserId)
-        if (podId) return client.pods.browsers.get(podId, browserId)
         return client.browsers.get(browserId)
     },
 })
@@ -70,9 +68,8 @@ const create = scopedTool({
         autofill: z.boolean().optional().describe('Fill a site’s password and code on its own when the scope holds exactly one account for the site. On by default. Set false if you type passwords yourself.'),
     },
     outputSchema: detail,
-    async call(client, { inboxId, podId, ...options }) {
+    async call(client, { inboxId, ...options }) {
         if (inboxId) return client.inboxes.browsers.create(inboxId, options)
-        if (podId) return client.pods.browsers.create(podId, options)
         return client.browsers.create(options)
     },
 })
@@ -88,9 +85,8 @@ const update = scopedTool({
         status: z.literal('stopped').describe('The only supported update is "stopped". A stopped session cannot restart.'),
     },
     outputSchema: browser,
-    async call(client, { inboxId, podId, browserId, status }) {
+    async call(client, { inboxId, browserId, status }) {
         if (inboxId) return client.inboxes.browsers.update(inboxId, browserId, { status })
-        if (podId) return client.pods.browsers.update(podId, browserId, { status })
         return client.browsers.update(browserId, { status })
     },
 })
